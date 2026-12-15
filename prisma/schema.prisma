@@ -227,6 +227,7 @@ model GenerationTask {
   visitorId          String      @map("visitor_id") @db.Uuid
   ipHash             String?     @map("ip_hash") @db.VarChar(64)
   attempts           Int         @default(0)
+  pollAttempts       Int         @default(0) @map("poll_attempts")
   lockedAt           DateTime?   @map("locked_at") @db.Timestamptz(3)
   lockedBy           String?     @map("locked_by") @db.VarChar(64)
   nextPollAt         DateTime?   @map("next_poll_at") @db.Timestamptz(3)

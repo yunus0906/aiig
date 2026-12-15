@@ -26,6 +26,21 @@ type MockOptions = {
   failMode: 'none' | 'always' | 'once';
 };
 
+type MockPendingTask = {
+  createdAt: number;
+  prompt: string;
+  size?: string;
+  asyncMs: number;
+};
+
+/**
+ * 异步任务的待轮询状态必须跨适配器实例共享：
+ * Worker 每次执行/轮询都会 createAdapter，实例级 Map 会导致轮询查不到任务。
+ * Mock 仅用于开发/测试与单 Worker 进程，进程内共享即可。
+ */
+const pendingTasks = new Map<string, MockPendingTask>();
+let failOnceConsumed = false;
+
 function parseOptions(extraConfig: Record<string, unknown>): MockOptions {
   const number = (value: unknown, fallback: number): number => {
     const parsed = typeof value === 'number' ? value : Number(value);
@@ -100,8 +115,6 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
 
 export function createMockAdapter(config: ResolvedProviderConfig): ProviderAdapter {
   const options = parseOptions(config.extraConfig ?? {});
-  const pending = new Map<string, { createdAt: number; prompt: string; size?: string }>();
-  let failOnceConsumed = false;
 
   const capabilities: ProviderCapabilities = {
     textToImage: true,
@@ -136,10 +149,11 @@ export function createMockAdapter(config: ResolvedProviderConfig): ProviderAdapt
 
       if (options.async) {
         const providerTaskId = randomUUID();
-        pending.set(providerTaskId, {
+        pendingTasks.set(providerTaskId, {
           createdAt: Date.now(),
           prompt: input.prompt,
           size: input.size,
+          asyncMs: options.asyncMs,
         });
         return {
           kind: 'pending',
@@ -156,7 +170,7 @@ export function createMockAdapter(config: ResolvedProviderConfig): ProviderAdapt
       providerTaskId: string,
       pollOptions: { signal: AbortSignal; timeoutMs: number },
     ): Promise<ProviderPollResult> {
-      const task = pending.get(providerTaskId);
+      const task = pendingTasks.get(providerTaskId);
       if (!task) {
         return {
           kind: 'failed',
@@ -166,12 +180,12 @@ export function createMockAdapter(config: ResolvedProviderConfig): ProviderAdapt
       }
 
       const elapsed = Date.now() - task.createdAt;
-      if (elapsed < options.asyncMs) {
-        await delay(Math.min(200, options.asyncMs - elapsed), pollOptions.signal);
+      if (elapsed < task.asyncMs) {
+        await delay(Math.min(200, task.asyncMs - elapsed), pollOptions.signal);
         return { kind: 'pending', nextPollAt: new Date(Date.now() + 500) };
       }
 
-      pending.delete(providerTaskId);
+      pendingTasks.delete(providerTaskId);
       const buffer = await renderPlaceholder(task.prompt, task.size);
       return { kind: 'done', images: [{ buffer, mime: 'image/png' }] };
     },

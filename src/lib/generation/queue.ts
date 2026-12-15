@@ -12,6 +12,10 @@ import { logger } from '@/lib/logger';
 export const RETRY_DELAYS_MS = [5_000, 20_000] as const;
 export const MAX_ATTEMPTS = 3;
 
+/** 轮询失败的退避间隔：第 1 次 5s，第 2 次 20s，第 3 次直接失败。 */
+export const POLL_RETRY_DELAYS_MS = [5_000, 20_000] as const;
+export const MAX_POLL_ATTEMPTS = 3;
+
 export async function claimPendingTasks(limit: number, workerId: string): Promise<GenerationTask[]> {
   const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     WITH picked AS (
@@ -72,8 +76,18 @@ export function retryDelayMs(attempts: number): number {
   return RETRY_DELAYS_MS[index] ?? 5_000;
 }
 
-export function shouldRetry(attempts: number): boolean {
-  return attempts < MAX_ATTEMPTS;
+export function shouldRetry(attempts: number, retryable = true): boolean {
+  return retryable && attempts < MAX_ATTEMPTS;
+}
+
+export function pollRetryDelayMs(failedCount: number): number {
+  const index = Math.max(0, Math.min(POLL_RETRY_DELAYS_MS.length - 1, failedCount - 1));
+  return POLL_RETRY_DELAYS_MS[index] ?? 5_000;
+}
+
+/** 第 n 次轮询失败后是否还应重试（连续 3 次失败即终态）。 */
+export function shouldRetryPoll(pollAttempts: number): boolean {
+  return pollAttempts + 1 < MAX_POLL_ATTEMPTS;
 }
 
 function messageFor(code: ErrorCode): string {
@@ -92,6 +106,7 @@ export async function markPendingRetry(
       errorCode: code,
       errorMessage: messageFor(code).slice(0, 500),
       nextAttemptAt: new Date(Date.now() + delayMs),
+      pollAttempts: 0,
       lockedAt: null,
       lockedBy: null,
     },
@@ -100,6 +115,33 @@ export async function markPendingRetry(
   logger.warn(
     { taskId: task.id, code, attempt: task.attempts, delayMs },
     'generation task scheduled for retry',
+  );
+}
+
+/**
+ * 轮询请求失败：保持 processing 与 provider_task_id，只清锁并安排下一次轮询。
+ * 绝不改回 pending，避免 Worker 把已提交的上游任务重新提交一次。
+ */
+export async function schedulePollRetry(
+  task: GenerationTask,
+  code: ErrorCode,
+  delayMs: number,
+): Promise<void> {
+  await prisma.generationTask.update({
+    where: { id: task.id },
+    data: {
+      pollAttempts: { increment: 1 },
+      nextPollAt: new Date(Date.now() + delayMs),
+      errorCode: code,
+      errorMessage: messageFor(code).slice(0, 500),
+      lockedAt: null,
+      lockedBy: null,
+    },
+  });
+
+  logger.warn(
+    { taskId: task.id, code, pollAttempt: task.pollAttempts + 1, delayMs },
+    'generation poll scheduled for retry',
   );
 }
 
@@ -117,6 +159,7 @@ export async function markTaskFailed(
       errorMessage: (message ?? messageFor(code)).slice(0, 500),
       completedAt: finishedAt,
       durationMs: finishedAt.getTime() - task.createdAt.getTime(),
+      pollAttempts: 0,
       lockedAt: null,
       lockedBy: null,
       nextPollAt: null,
@@ -141,6 +184,7 @@ export async function markTaskCompleted(
       durationMs: finishedAt.getTime() - task.createdAt.getTime(),
       errorCode: null,
       errorMessage: null,
+      pollAttempts: 0,
       lockedAt: null,
       lockedBy: null,
       nextPollAt: null,
@@ -179,7 +223,7 @@ export async function recoverStuckTasks(lockTimeoutMs: number): Promise<number> 
     if (task.providerTaskId) {
       await prisma.generationTask.update({
         where: { id: task.id },
-        data: { lockedAt: null, lockedBy: null },
+        data: { lockedAt: null, lockedBy: null, nextPollAt: new Date() },
       });
     } else if (task.attempts >= MAX_ATTEMPTS) {
       await prisma.generationTask.update({
@@ -201,6 +245,7 @@ export async function recoverStuckTasks(lockTimeoutMs: number): Promise<number> 
           status: 'pending',
           errorCode: 'PROVIDER_TIMEOUT',
           nextAttemptAt: new Date(),
+          pollAttempts: 0,
           lockedAt: null,
           lockedBy: null,
         },

@@ -21,8 +21,11 @@ import {
   markPendingRetry,
   markTaskCompleted,
   markTaskFailed,
+  pollRetryDelayMs,
   retryDelayMs,
+  schedulePollRetry,
   shouldRetry,
+  shouldRetryPoll,
 } from './queue';
 
 /**
@@ -38,11 +41,33 @@ export type ExecuteDeps = {
   storage?: StorageDriver;
 };
 
-function retryOrFail(task: GenerationTask, code: ErrorCode, message?: string): Promise<void> {
-  if (shouldRetry(task.attempts)) {
+function retryOrFail(
+  task: GenerationTask,
+  code: ErrorCode,
+  message?: string,
+  retryable = true,
+): Promise<void> {
+  if (shouldRetry(task.attempts, retryable)) {
     return markPendingRetry(task, code, retryDelayMs(task.attempts));
   }
   return markTaskFailed(task, code, message);
+}
+
+/**
+ * 轮询失败处理：保持 processing 与 provider_task_id，只做退避重试；
+ * 连续 3 次失败或错误不可重试时才终止任务。
+ */
+async function handlePollError(
+  task: GenerationTask,
+  code: ErrorCode,
+  retryable: boolean,
+): Promise<void> {
+  if (!retryable || !shouldRetryPoll(task.pollAttempts)) {
+    await markTaskFailed(task, code);
+    return;
+  }
+
+  await schedulePollRetry(task, code, pollRetryDelayMs(task.pollAttempts + 1));
 }
 
 async function loadProviderConfig(task: GenerationTask): Promise<ResolvedProviderConfig & { adapterType: GenerationTask['adapterType'] }> {
@@ -230,6 +255,12 @@ export async function executeTask(
   task: GenerationTask,
   deps: ExecuteDeps = {},
 ): Promise<void> {
+  // 已提交到上游的任务只能继续轮询，绝不可重新提交（防御历史数据/异常路径）。
+  if (task.providerTaskId) {
+    await pollTask(task, deps);
+    return;
+  }
+
   const storage = deps.storage ?? getStorage();
 
   let config: ResolvedProviderConfig & { adapterType: GenerationTask['adapterType'] };
@@ -277,6 +308,7 @@ export async function executeTask(
       data: {
         providerTaskId: result.providerTaskId,
         nextPollAt: result.nextPollAt ?? new Date(Date.now() + 2000),
+        pollAttempts: 0,
         lockedAt: null,
         lockedBy: null,
       },
@@ -288,7 +320,7 @@ export async function executeTask(
     );
   } catch (error) {
     if (error instanceof ProviderError) {
-      await retryOrFail(task, error.code, undefined);
+      await retryOrFail(task, error.code, undefined, error.retryable);
       return;
     }
     if (error instanceof AppError) {
@@ -353,18 +385,25 @@ export async function pollTask(task: GenerationTask, deps: ExecuteDeps = {}): Pr
       where: { id: task.id },
       data: {
         nextPollAt: outcome.nextPollAt ?? new Date(Date.now() + 2000),
+        errorCode: null,
+        errorMessage: null,
+        pollAttempts: 0,
         lockedAt: null,
         lockedBy: null,
       },
     });
   } catch (error) {
     if (error instanceof ProviderError) {
-      await retryOrFail(task, error.code);
+      await handlePollError(task, error.code, error.retryable);
+      return;
+    }
+    if (error instanceof Error && error.name === 'StorageUnavailableError') {
+      await handlePollError(task, 'STORAGE_UNAVAILABLE', true);
       return;
     }
 
     logger.error({ err: error, taskId: task.id }, 'generation poll crashed');
-    await retryOrFail(task, 'INTERNAL_ERROR');
+    await handlePollError(task, 'INTERNAL_ERROR', true);
   }
 }
 

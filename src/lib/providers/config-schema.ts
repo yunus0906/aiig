@@ -54,56 +54,77 @@ export const providerConfigBaseSchema = z.object({
   extraConfig: z.unknown().optional(),
 });
 
-export const providerConfigInputSchema = providerConfigBaseSchema.superRefine(
-  (value, ctx) => {
-    let url: URL;
-    try {
-      url = new URL(value.baseUrl);
-    } catch {
-      ctx.addIssue({ code: 'custom', path: ['baseUrl'], message: 'Base URL 不是合法的地址' });
-      return;
-    }
+type ProviderRefinementInput = {
+  baseUrl: string;
+  adapterType: string;
+  extraConfig?: unknown;
+};
 
-    const production = getEnv().NODE_ENV === 'production';
-    if (production && url.protocol !== 'https:' && !isLocalHost(url.hostname)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['baseUrl'],
-        message: '生产环境只允许 https 地址',
+type RefinementIssue = { path: PropertyKey[]; message: string };
+
+/** 配置校验规则：保存与“草稿测试连接”共用，避免两套判定。 */
+function collectProviderConfigIssues(value: ProviderRefinementInput): RefinementIssue[] {
+  const issues: RefinementIssue[] = [];
+
+  let url: URL;
+  try {
+    url = new URL(value.baseUrl);
+  } catch {
+    issues.push({ path: ['baseUrl'], message: 'Base URL 不是合法的地址' });
+    return issues;
+  }
+
+  const production = getEnv().NODE_ENV === 'production';
+  if (production && url.protocol !== 'https:' && !isLocalHost(url.hostname)) {
+    issues.push({ path: ['baseUrl'], message: '生产环境只允许 https 地址' });
+  }
+
+  if (!isKnownAdapterType(value.adapterType)) {
+    issues.push({ path: ['adapterType'], message: '不支持的适配器类型' });
+    return issues;
+  }
+
+  const hasExtra = value.extraConfig !== undefined && value.extraConfig !== null;
+  if (value.adapterType !== 'custom_http') {
+    if (hasExtra) {
+      issues.push({ path: ['extraConfig'], message: '只有自定义 HTTP 适配器需要高级配置' });
+    }
+    return issues;
+  }
+
+  const parsed = customHttpConfigSchema.safeParse(value.extraConfig ?? {});
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      issues.push({
+        path: ['extraConfig', ...issue.path],
+        message: issue.message,
       });
     }
+  }
 
-    if (!isKnownAdapterType(value.adapterType)) {
-      ctx.addIssue({ code: 'custom', path: ['adapterType'], message: '不支持的适配器类型' });
-      return;
-    }
+  return issues;
+}
 
-    const hasExtra = value.extraConfig !== undefined && value.extraConfig !== null;
-    if (value.adapterType !== 'custom_http') {
-      if (hasExtra) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['extraConfig'],
-          message: '只有自定义 HTTP 适配器需要高级配置',
-        });
-      }
-      return;
-    }
+export const providerConfigInputSchema = providerConfigBaseSchema.superRefine((value, ctx) => {
+  for (const issue of collectProviderConfigIssues(value)) {
+    ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });
+  }
+});
 
-    const parsed = customHttpConfigSchema.safeParse(value.extraConfig ?? {});
-    if (!parsed.success) {
-      for (const issue of parsed.error.issues) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['extraConfig', ...issue.path],
-          message: issue.message,
-        });
-      }
+/**
+ * 草稿测试连接：W08 §4.4 的 draft 不包含名称，允许直接测试未保存配置。
+ */
+export const providerConfigDraftSchema = providerConfigBaseSchema
+  .omit({ name: true })
+  .extend({ existingId: z.uuid().optional() })
+  .superRefine((value, ctx) => {
+    for (const issue of collectProviderConfigIssues(value)) {
+      ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });
     }
-  },
-);
+  });
 
 export type ProviderConfigInput = z.infer<typeof providerConfigInputSchema>;
+export type ProviderConfigDraft = z.infer<typeof providerConfigDraftSchema>;
 
 /** 新建时必须提供 Token；更新时留空表示保留原密文。 */
 export function requireTokenForCreate(input: ProviderConfigInput): string | null {

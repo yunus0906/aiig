@@ -4,6 +4,7 @@ import { ZodError } from 'zod';
 
 import { assertSameOrigin } from '@/lib/auth/csrf';
 import { createRequestLogger, newRequestId } from '@/lib/logger';
+import { StorageUnavailableError } from '@/lib/storage/types';
 
 import { AppError, fieldsFromZod } from './errors';
 
@@ -36,6 +37,22 @@ export function apiSuccess<T>(
   });
 }
 
+function appErrorResponse(error: AppError, requestId: string): Response {
+  const body = {
+    success: false,
+    error: {
+      code: error.code,
+      message: error.message,
+      ...(error.fields ? { fields: error.fields } : {}),
+    },
+  };
+
+  return new Response(JSON.stringify(body), {
+    status: error.status,
+    headers: { ...BASE_HEADERS, 'X-Request-Id': requestId },
+  });
+}
+
 /**
  * 失败响应：{ success: false, error: { code, message, fields? } }
  * 未知错误只返回 INTERNAL_ERROR，详情进服务端日志。
@@ -47,18 +64,13 @@ export function apiFailure(
   const logger = context.logger ?? createRequestLogger(context.requestId);
 
   if (error instanceof AppError) {
-    const body = {
-      success: false,
-      error: {
-        code: error.code,
-        message: error.message,
-        ...(error.fields ? { fields: error.fields } : {}),
-      },
-    };
-    return new Response(JSON.stringify(body), {
-      status: error.status,
-      headers: { ...BASE_HEADERS, 'X-Request-Id': context.requestId },
-    });
+    return appErrorResponse(error, context.requestId);
+  }
+
+  // 存储层错误统一映射 503，避免上传/封面/媒体接口返回 500。
+  if (error instanceof StorageUnavailableError) {
+    logger.warn({ err: error, route: context.route }, 'storage unavailable');
+    return appErrorResponse(new AppError('STORAGE_UNAVAILABLE'), context.requestId);
   }
 
   if (error instanceof ZodError) {

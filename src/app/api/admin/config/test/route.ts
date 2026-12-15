@@ -11,7 +11,10 @@ import { enforceRateLimit } from '@/lib/http/rate-limit';
 import { getClientIp, readJsonBody } from '@/lib/http/request';
 import { apiSuccess, withApi } from '@/lib/http/response';
 import { findProviderConfig, runConnectionTest } from '@/lib/providers/config';
-import { providerConfigBaseSchema, providerConfigInputSchema } from '@/lib/providers/config-schema';
+import {
+  providerConfigDraftSchema,
+  type ProviderConfigDraft,
+} from '@/lib/providers/config-schema';
 import type { ResolvedProviderConfig } from '@/lib/providers/types';
 
 export const runtime = 'nodejs';
@@ -19,7 +22,7 @@ export const maxDuration = 30;
 
 const bodySchema = z.union([
   z.object({ id: z.uuid() }),
-  z.object({ draft: providerConfigBaseSchema.extend({ existingId: z.uuid().optional() }) }),
+  z.object({ draft: z.unknown() }),
 ]);
 
 /**
@@ -53,12 +56,12 @@ export const POST = withApi('admin/config:test', async (request: NextRequest) =>
     return testSavedConfig(parsed.data.id, admin.id, request);
   }
 
-  const refined = providerConfigInputSchema.safeParse(parsed.data.draft);
-  if (!refined.success) {
-    throw new AppError('VALIDATION_ERROR', { fields: fieldsFromZod(refined.error) });
+  const draft = providerConfigDraftSchema.safeParse(parsed.data.draft);
+  if (!draft.success) {
+    throw new AppError('VALIDATION_ERROR', { fields: fieldsFromZod(draft.error) });
   }
 
-  return testDraftConfig(parsed.data.draft, admin.id);
+  return testDraftConfig(draft.data, admin.id);
 });
 
 async function testSavedConfig(id: string, adminUserId: string, request: NextRequest) {
@@ -128,7 +131,7 @@ async function testSavedConfig(id: string, adminUserId: string, request: NextReq
 }
 
 async function testDraftConfig(
-  draft: z.infer<typeof providerConfigBaseSchema> & { existingId?: string },
+  draft: ProviderConfigDraft,
   adminUserId: string,
 ) {
   let apiKey = draft.token?.trim() ?? '';

@@ -325,9 +325,10 @@ export function ProviderConfigManager({
         method: 'POST',
         body: JSON.stringify({ id: item.id }),
       });
+      // openEdit 会清空 testResult，必须先打开再写入测试结果。
+      openEdit(item);
       setTestResult(data.result);
       setTestDraft(false);
-      openEdit(item);
       await refresh();
     } catch (error) {
       toast.error(error instanceof ApiError ? error.message : '测试失败');
