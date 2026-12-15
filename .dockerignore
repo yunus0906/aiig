@@ -1,0 +1,16 @@
+node_modules
+.next
+dist
+.git
+.github
+.env
+.env.*
+!.env.example
+dev.log
+worker.log
+docs
+tests
+playwright-report
+test-results
+*.log
+tmp-*

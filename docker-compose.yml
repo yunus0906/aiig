@@ -1,0 +1,54 @@
+# AI 图片风格生成平台 · 生产编排（W19 §6）
+# 用法见 README：先填 .env，再 docker compose up -d --build。
+# 注意：db 不映射公网端口；app/worker 共用同一镜像与同一 S3 配置。
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: aiig
+      POSTGRES_USER: aiig
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U aiig -d aiig']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    build: .
+    env_file: .env
+    ports:
+      - '3000:3000'
+    depends_on:
+      db:
+        condition: service_healthy
+    command: sh -c "pnpm prisma migrate deploy && pnpm start"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  worker:
+    build: .
+    env_file: .env
+    depends_on:
+      app:
+        condition: service_healthy
+    command: node dist/worker.js
+    restart: unless-stopped
+
+volumes:
+  pg_data:

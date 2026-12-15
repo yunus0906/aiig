@@ -1,0 +1,50 @@
+# 本地开发用依赖服务（生产请用 docker-compose.yml 加外部 S3）
+# 用法：docker compose -f docker-compose.dev.yml up -d
+# 注意：本项目当前默认连接外部 S3 与远端 PostgreSQL，本地容器仅作离线开发备选。
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: aiig-db-dev
+    environment:
+      POSTGRES_DB: aiig
+      POSTGRES_USER: aiig
+      POSTGRES_PASSWORD: aiig
+    ports:
+      - '5432:5432'
+    volumes:
+      - pg_data_dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U aiig -d aiig']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    container_name: aiig-minio-dev
+    command: server /data --console-address ':9001'
+    environment:
+      MINIO_ROOT_USER: aiigminio
+      MINIO_ROOT_PASSWORD: aiigminio123
+    ports:
+      - '9000:9000'
+      - '9001:9001'
+    volumes:
+      - minio_data_dev:/data
+
+  # 创建私有 bucket（默认不开公共读）
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 aiigminio aiigminio123; do sleep 2; done;
+      mc mb --ignore-existing local/aiig;
+      mc anonymous set none local/aiig;
+      echo 'minio bucket ready';
+      "
+
+volumes:
+  pg_data_dev:
+  minio_data_dev:
