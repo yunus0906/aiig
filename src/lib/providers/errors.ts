@@ -43,6 +43,7 @@ export function classifyHttpStatus(status: number): ProviderErrorCode {
   if (status === 429) return 'PROVIDER_RATE_LIMITED';
   if (status === 408 || status === 504) return 'PROVIDER_TIMEOUT';
   if (status === 404 || status === 400 || status === 422) return 'PROVIDER_BAD_REQUEST';
+  if (status >= 300 && status < 400) return 'PROVIDER_BAD_RESPONSE';
   if (status >= 500) return 'PROVIDER_UNAVAILABLE';
   return 'PROVIDER_BAD_REQUEST';
 }

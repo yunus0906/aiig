@@ -26,7 +26,7 @@ export type ValidatedImage = DetectedImage & {
   height: number;
 };
 
-const MAX_DIMENSION = 8000;
+const MAX_DIMENSION = 10000;
 
 export async function detectImageType(buffer: Buffer): Promise<DetectedImage | null> {
   const { fileTypeFromBuffer } = await import('file-type');

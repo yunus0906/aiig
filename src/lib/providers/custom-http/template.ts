@@ -51,8 +51,12 @@ export function flattenForForm(template: unknown, vars: TemplateVariables): URLS
   return params;
 }
 
-/** multipart 内容类型：所有字段按字符串写入，图片以 base64 放进指定字段。 */
-export function buildFormData(template: unknown, vars: TemplateVariables): FormData {
+/** multipart 内容类型：所有字段按字符串写入，`{{imageFile}}` 以二进制 part 发送。 */
+export function buildFormData(
+  template: unknown,
+  vars: TemplateVariables,
+  image?: { buffer: Buffer; mime: string; filename: string },
+): FormData {
   const form = new FormData();
   const applied = applyTemplate(template, vars);
 
@@ -62,8 +66,18 @@ export function buildFormData(template: unknown, vars: TemplateVariables): FormD
 
   for (const [key, value] of Object.entries(applied as Record<string, unknown>)) {
     if (value === null || value === undefined) continue;
+    if (value === '{{imageFile}}' && image) {
+      form.set(key, new Blob([new Uint8Array(image.buffer)], { type: image.mime }), image.filename);
+      continue;
+    }
     form.set(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
   }
 
   return form;
+}
+
+/** 模板是否引用了输入图（用于文生图时提前报配置错误）。 */
+export function templateRequiresImage(template: unknown): boolean {
+  const serialized = JSON.stringify(template ?? '');
+  return serialized.includes('{{imageBase64}}') || serialized.includes('{{imageFile}}');
 }

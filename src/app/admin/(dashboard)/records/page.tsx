@@ -204,22 +204,24 @@ export default async function AdminRecordsPage({
           第 {result.page} / {result.totalPages} 页
         </span>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" asChild disabled={result.page <= 1}>
-            <Link
-              href={buildQuery(flat, { page: String(Math.max(1, result.page - 1)) })}
-              aria-disabled={result.page <= 1}
-            >
+          {result.page <= 1 ? (
+            <Button variant="outline" size="sm" disabled>
               上一页
-            </Link>
-          </Button>
-          <Button variant="outline" size="sm" asChild disabled={result.page >= result.totalPages}>
-            <Link
-              href={buildQuery(flat, { page: String(Math.min(result.totalPages, result.page + 1)) })}
-              aria-disabled={result.page >= result.totalPages}
-            >
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" asChild>
+              <Link href={buildQuery(flat, { page: String(result.page - 1) })}>上一页</Link>
+            </Button>
+          )}
+          {result.page >= result.totalPages ? (
+            <Button variant="outline" size="sm" disabled>
               下一页
-            </Link>
-          </Button>
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" asChild>
+              <Link href={buildQuery(flat, { page: String(result.page + 1) })}>下一页</Link>
+            </Button>
+          )}
         </div>
       </div>
     </div>

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 
+import { writeAuditLog } from '@/lib/audit';
 import { requireAdminRequest } from '@/lib/auth/guard';
-import { sha256Hex } from '@/lib/crypto/hash';
+import { hashIdentifier, sha256Hex } from '@/lib/crypto/hash';
 import { prisma } from '@/lib/db';
 import { AppError } from '@/lib/http/errors';
+import { getClientIp } from '@/lib/http/request';
 import { apiSuccess, withApi } from '@/lib/http/response';
 import { processStyleCover, processStyleCoverThumb } from '@/lib/images/process';
 import { validateUpload } from '@/lib/images/validate';
@@ -22,7 +24,7 @@ const MULTIPART_OVERHEAD_BYTES = 1024 * 1024;
  */
 export const POST = withApi('admin/styles:cover', async (request: NextRequest) => {
   const admin = await requireAdminRequest(request);
-  const { maxSizeMb, maxPixels } = await getUploadSettings();
+  const { maxSizeMb, maxPixels, retentionDays } = await getUploadSettings();
   const maxBytes = maxSizeMb * 1024 * 1024;
 
   const declaredLength = Number(request.headers.get('content-length') ?? '0');
@@ -62,44 +64,66 @@ export const POST = withApi('admin/styles:cover', async (request: NextRequest) =
   const thumbKey = styleCoverThumbKey(assetId);
 
   const storage = getStorage();
-  await storage.put({
-    key: storageKey,
-    body: cover.buffer,
-    contentType: 'image/webp',
-    cacheControl: 'public, max-age=31536000, immutable',
-  });
-  await storage.put({
-    key: thumbKey,
-    body: thumb,
-    contentType: 'image/webp',
-    cacheControl: 'public, max-age=31536000, immutable',
-  });
+  let coverStored = false;
+  let thumbStored = false;
 
-  const record = await prisma.uploadedFile.create({
-    data: {
-      storageKey,
-      thumbKey,
-      purpose: 'style_cover',
-      mimeType: 'image/webp',
-      sizeBytes: cover.buffer.byteLength,
-      width: cover.width,
-      height: cover.height,
-      sha256: sha256Hex(raw),
-      createdByAdminId: admin.id,
-    },
-    select: { id: true, storageKey: true, thumbKey: true, width: true, height: true },
-  });
+  try {
+    await storage.put({
+      key: storageKey,
+      body: cover.buffer,
+      contentType: 'image/webp',
+      cacheControl: 'public, max-age=31536000, immutable',
+    });
+    coverStored = true;
 
-  return apiSuccess(
-    {
-      file: {
-        id: record.id,
-        key: record.storageKey,
-        thumbKey: record.thumbKey,
-        width: record.width,
-        height: record.height,
+    await storage.put({
+      key: thumbKey,
+      body: thumb,
+      contentType: 'image/webp',
+      cacheControl: 'public, max-age=31536000, immutable',
+    });
+    thumbStored = true;
+
+    const record = await prisma.uploadedFile.create({
+      data: {
+        storageKey,
+        thumbKey,
+        purpose: 'style_cover',
+        mimeType: 'image/webp',
+        sizeBytes: cover.buffer.byteLength,
+        width: cover.width,
+        height: cover.height,
+        sha256: sha256Hex(raw),
+        createdByAdminId: admin.id,
+        expiresAt: new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000),
       },
-    },
-    { status: 201 },
-  );
+      select: { id: true, storageKey: true, thumbKey: true, width: true, height: true },
+    });
+
+    await writeAuditLog({
+      adminUserId: admin.id,
+      action: 'style.cover_upload',
+      targetType: 'uploaded_file',
+      targetId: record.id,
+      meta: { storageKey: record.storageKey, width: record.width, height: record.height },
+      ipHash: hashIdentifier(getClientIp(request)),
+    });
+
+    return apiSuccess(
+      {
+        file: {
+          id: record.id,
+          key: record.storageKey,
+          thumbKey: record.thumbKey,
+          width: record.width,
+          height: record.height,
+        },
+      },
+      { status: 201 },
+    );
+  } catch (error) {
+    if (thumbStored) await storage.delete(thumbKey).catch(() => undefined);
+    if (coverStored) await storage.delete(storageKey).catch(() => undefined);
+    throw error;
+  }
 });

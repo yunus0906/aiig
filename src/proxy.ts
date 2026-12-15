@@ -23,7 +23,6 @@ const PUBLIC_PATHS = new Set([
   '/api/styles',
   '/api/health',
   '/robots.txt',
-  '/sitemap.xml',
 ]);
 
 const PUBLIC_PREFIXES = ['/api/media/'];

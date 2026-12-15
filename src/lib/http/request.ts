@@ -1,18 +1,20 @@
 import type { NextRequest } from 'next/server';
 
 /**
- * 取客户端 IP 用于限流。仅在反向代理已覆盖 X-Forwarded-For 的前提下可信，
- * 部署文档要求 Nginx/CDN 必须重写该头（W18 §9）。
+ * 取客户端 IP 用于限流。
+ * 优先 X-Real-IP（Nginx 用 $remote_addr 覆盖）；其次取 X-Forwarded-For 的最后一项，
+ * 因为反向代理会把真实客户端追加到末尾，而第一项可能被客户端伪造。
  */
 export function getClientIp(request: NextRequest): string {
-  const forwarded = request.headers.get('x-forwarded-for');
-  if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim();
-    if (first) return first;
-  }
-
   const realIp = request.headers.get('x-real-ip');
   if (realIp) return realIp.trim();
+
+  const forwarded = request.headers.get('x-forwarded-for');
+  if (forwarded) {
+    const parts = forwarded.split(',').map((part) => part.trim()).filter(Boolean);
+    const last = parts[parts.length - 1];
+    if (last) return last;
+  }
 
   return 'unknown';
 }

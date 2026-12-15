@@ -13,7 +13,7 @@ import {
 import { hashIdentifier } from '@/lib/crypto/hash';
 import { prisma } from '@/lib/db';
 import { AppError, fieldsFromZod } from '@/lib/http/errors';
-import { enforceRateLimit } from '@/lib/http/rate-limit';
+import { enforceRateLimit, resetRateLimit } from '@/lib/http/rate-limit';
 import { getClientIp, getUserAgent, readJsonBody } from '@/lib/http/request';
 import { apiSuccess, withApi } from '@/lib/http/response';
 
@@ -36,15 +36,17 @@ export const POST = withApi('admin/login', async (request: NextRequest) => {
     throw new AppError('VALIDATION_ERROR', { fields: fieldsFromZod(parsed.error) });
   }
 
+  const { username, password } = parsed.data;
   const ip = getClientIp(request);
+  const loginKey = `${ip}:${username}`;
+
   await enforceRateLimit('LOGIN_RATE_LIMITED', {
     bucket: 'login',
-    key: ip,
+    key: loginKey,
     limit: 5,
-    windowSeconds: 300,
+    windowSeconds: 15 * 60,
   });
 
-  const { username, password } = parsed.data;
   const admin = await prisma.adminUser.findUnique({ where: { username } });
 
   if (!admin) {
@@ -71,6 +73,8 @@ export const POST = withApi('admin/login', async (request: NextRequest) => {
     ipHash: hashIdentifier(ip),
     userAgent: getUserAgent(request),
   });
+
+  await resetRateLimit('login', loginKey);
 
   const cookieStore = await cookies();
   cookieStore.set(

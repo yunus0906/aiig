@@ -1,6 +1,7 @@
 import { Prisma, type GenerationTask } from '@prisma/client';
 
 import { prisma } from '@/lib/db';
+import { hashIdentifier } from '@/lib/crypto/hash';
 import { ERROR_DEFINITIONS, type ErrorCode } from '@/lib/http/errors';
 import { logger } from '@/lib/logger';
 
@@ -206,20 +207,104 @@ export async function markTaskCompleted(
 }
 
 /**
- * 锁超时恢复（W10 §8）：
- * - 无 provider_task_id：回到 pending，等待重试；超过次数直接失败。
- * - 已有 provider_task_id：只清锁，交给轮询流程继续，避免向上游重复提交。
+ * Worker 优雅退出：释放本实例持有的任务锁。
+ * - 已有 provider_task_id：保留 processing，只清锁并立即安排轮询。
+ * - 无 provider_task_id：回到 pending 等待其他实例重试；超过次数直接失败。
  */
-export async function recoverStuckTasks(lockTimeoutMs: number): Promise<number> {
-  const cutoff = new Date(Date.now() - lockTimeoutMs);
-
-  const stuck = await prisma.generationTask.findMany({
-    where: { status: 'processing', lockedAt: { lt: cutoff } },
+export async function releaseWorkerTasks(workerId: string): Promise<number> {
+  const tasks = await prisma.generationTask.findMany({
+    where: { status: 'processing', lockedBy: workerId },
     select: { id: true, attempts: true, providerTaskId: true, createdAt: true },
   });
 
+  for (const task of tasks) {
+    if (task.providerTaskId) {
+      await prisma.generationTask.update({
+        where: { id: task.id },
+        data: { lockedAt: null, lockedBy: null, nextPollAt: new Date() },
+      });
+      continue;
+    }
+
+    if (task.attempts >= MAX_ATTEMPTS) {
+      const finishedAt = new Date();
+      await prisma.generationTask.update({
+        where: { id: task.id },
+        data: {
+          status: 'failed',
+          errorCode: 'PROVIDER_TIMEOUT',
+          errorMessage: '任务执行超时，请重试',
+          completedAt: finishedAt,
+          durationMs: finishedAt.getTime() - task.createdAt.getTime(),
+          pollAttempts: 0,
+          lockedAt: null,
+          lockedBy: null,
+        },
+      });
+      continue;
+    }
+
+    await prisma.generationTask.update({
+      where: { id: task.id },
+      data: {
+        status: 'pending',
+        nextAttemptAt: new Date(),
+        pollAttempts: 0,
+        lockedAt: null,
+        lockedBy: null,
+      },
+    });
+  }
+
+  if (tasks.length > 0) {
+    logger.warn({ workerId, released: tasks.length }, 'released tasks on worker shutdown');
+  }
+  return tasks.length;
+}
+
+/**
+ * 锁超时与 Worker 崩溃恢复（W10 §8）：
+ * - Worker 每 10 秒写入独立心跳，超过 60 秒未更新视为已崩溃；
+ * - 崩溃实例锁定的任务立即回收（至少等待 60 秒避免刚领取的任务被误回收）；
+ * - 无 provider_task_id：回到 pending；已有 provider_task_id：只清锁继续轮询。
+ */
+export async function recoverStuckTasks(lockTimeoutMs: number): Promise<number> {
+  const now = Date.now();
+  const tasks = await prisma.generationTask.findMany({
+    where: { status: 'processing', lockedAt: { not: null } },
+    select: { id: true, attempts: true, providerTaskId: true, createdAt: true, lockedAt: true, lockedBy: true },
+  });
+
+  if (tasks.length === 0) return 0;
+
+  const heartbeatRows = await prisma.systemSetting.findMany({
+    where: { key: { startsWith: 'worker.heartbeat.' } },
+    select: { key: true, value: true },
+  });
+  const heartbeats = new Map<string, number>();
+  for (const row of heartbeatRows) {
+    if (typeof row.value === 'string') {
+      const time = new Date(row.value).getTime();
+      if (Number.isFinite(time)) heartbeats.set(row.key, time);
+    }
+  }
+
+  const graceMs = Math.min(60_000, lockTimeoutMs);
   let recovered = 0;
-  for (const task of stuck) {
+
+  for (const task of tasks) {
+    const lockAge = task.lockedAt ? now - task.lockedAt.getTime() : Number.POSITIVE_INFINITY;
+
+    if (task.lockedBy) {
+      const heartbeatKey = `worker.heartbeat.${hashIdentifier(task.lockedBy).slice(0, 32)}`;
+      const lastSeen = heartbeats.get(heartbeatKey);
+      const alive = lastSeen !== undefined && now - lastSeen <= 60_000;
+      if (alive) continue;
+    }
+
+    // 刚领取的任务给一个短暂宽限期，避免心跳写入延迟导致误回收。
+    if (lockAge < graceMs) continue;
+
     if (task.providerTaskId) {
       await prisma.generationTask.update({
         where: { id: task.id },
@@ -233,7 +318,8 @@ export async function recoverStuckTasks(lockTimeoutMs: number): Promise<number> 
           errorCode: 'PROVIDER_TIMEOUT',
           errorMessage: '任务执行超时，请重试',
           completedAt: new Date(),
-          durationMs: Date.now() - task.createdAt.getTime(),
+          durationMs: now - task.createdAt.getTime(),
+          pollAttempts: 0,
           lockedAt: null,
           lockedBy: null,
         },

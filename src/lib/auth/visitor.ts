@@ -7,7 +7,7 @@ import { getEnv } from '@/lib/env';
  */
 
 export const VISITOR_COOKIE = 'aiig_vid';
-export const VISITOR_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 天
+export const VISITOR_MAX_AGE_SECONDS = 180 * 24 * 60 * 60; // 180 天
 const VERSION = 'v1';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

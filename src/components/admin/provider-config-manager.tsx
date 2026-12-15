@@ -25,6 +25,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
+import { CUSTOM_HTTP_EXAMPLES } from '@/lib/providers/custom-http/examples';
+import { customHttpConfigSchema } from '@/lib/providers/custom-http/schema';
 
 export type ProviderConfigItem = {
   id: string;
@@ -116,11 +118,20 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const payload = (await response.json().catch(() => null)) as
     | { success: true; data: T }
-    | { success: false; error: { code: string; message: string; fields?: Record<string, string> } }
+    | {
+        success: false;
+        error: { code: string; message: string; details?: { fields?: Record<string, string> } };
+      }
     | null;
 
   if (!payload) throw new ApiError('NETWORK_ERROR', '网络异常，请稍后重试');
-  if (!payload.success) throw new ApiError(payload.error.code, payload.error.message, payload.error.fields);
+  if (!payload.success) {
+    throw new ApiError(
+      payload.error.code,
+      payload.error.message,
+      payload.error.details?.fields,
+    );
+  }
   return payload.data;
 }
 
@@ -164,6 +175,7 @@ export function ProviderConfigManager({
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [testDraft, setTestDraft] = useState(false);
   const [showToken, setShowToken] = useState(false);
+  const [exampleIndex, setExampleIndex] = useState(0);
   const capabilityTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeAdapter = useMemo(
@@ -239,6 +251,51 @@ export function ProviderConfigManager({
     } catch (error) {
       return { ok: false, message: `JSON 格式错误：${(error as Error).message}` };
     }
+  }
+
+  function fillExample() {
+    const example = CUSTOM_HTTP_EXAMPLES[exampleIndex];
+    if (!example) return;
+    setForm((prev) => ({
+      ...prev,
+      extraConfigText: JSON.stringify(example.config, null, 2),
+    }));
+    setFieldErrors((prev) => ({ ...prev, extraConfigText: '' }));
+  }
+
+  function formatExtraConfig() {
+    const parsed = parseExtraConfig();
+    if (!parsed.ok) {
+      setFieldErrors((prev) => ({ ...prev, extraConfigText: parsed.message }));
+      return;
+    }
+    setForm((prev) => ({
+      ...prev,
+      extraConfigText: JSON.stringify(parsed.value, null, 2),
+    }));
+    setFieldErrors((prev) => ({ ...prev, extraConfigText: '' }));
+  }
+
+  function validateExtraConfig() {
+    const parsed = parseExtraConfig();
+    if (!parsed.ok) {
+      setFieldErrors((prev) => ({ ...prev, extraConfigText: parsed.message }));
+      return false;
+    }
+
+    const result = customHttpConfigSchema.safeParse(parsed.value);
+    if (!result.success) {
+      const first = result.error.issues[0];
+      setFieldErrors((prev) => ({
+        ...prev,
+        extraConfigText: `${first?.path.join('.') ?? ''} ${first?.message ?? '配置不合法'}`.trim(),
+      }));
+      return false;
+    }
+
+    setFieldErrors((prev) => ({ ...prev, extraConfigText: '' }));
+    toast.success('配置结构校验通过');
+    return true;
   }
 
   function buildPayload() {
@@ -691,6 +748,29 @@ export function ProviderConfigManager({
 
             {form.adapterType === 'custom_http' ? (
               <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={exampleIndex}
+                    onChange={(event) => setExampleIndex(Number(event.target.value))}
+                    className="h-9 rounded-md border border-input bg-card px-2 text-xs"
+                    aria-label="选择示例配置"
+                  >
+                    {CUSTOM_HTTP_EXAMPLES.map((example, index) => (
+                      <option key={example.name} value={index}>
+                        {example.name}
+                      </option>
+                    ))}
+                  </select>
+                  <Button type="button" variant="outline" size="sm" onClick={fillExample}>
+                    填入示例
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={formatExtraConfig}>
+                    格式化
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={validateExtraConfig}>
+                    校验
+                  </Button>
+                </div>
                 <Label htmlFor="provider-extra">高级配置（JSON）</Label>
                 <Textarea
                   id="provider-extra"

@@ -110,7 +110,7 @@ export function useTaskPolling(
 
         if (payload.data.status === 'failed') {
           handlersRef.current.onFailed(
-            payload.data.error ?? { code: 'GENERATION_FAILED', message: '生成失败，请重试' },
+            payload.data.error ?? { code: 'INTERNAL_ERROR', message: '生成失败，请重试' },
           );
           return;
         }

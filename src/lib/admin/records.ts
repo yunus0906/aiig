@@ -224,10 +224,8 @@ export async function getRecordDetail(taskId: string): Promise<RecordDetail> {
   };
 }
 
-/** 删除记录（W16 §4.3）：进行中禁止；输出对象尽力删除，失败不回滚。 */
-export async function deleteRecord(
-  taskId: string,
-): Promise<{ deletedOutput: string[]; cleanupFailed: boolean }> {
+/** 删除记录（W16 §4.3）：进行中禁止；输出对象删除失败时保留记录以便重试。 */
+export async function deleteRecord(taskId: string): Promise<{ deletedOutput: string[] }> {
   if (!UUID_RE.test(taskId)) throw new AppError('TASK_NOT_FOUND');
 
   const task = await prisma.generationTask.findUnique({
@@ -241,7 +239,7 @@ export async function deleteRecord(
 
   const keys = [task.outputImageKey, task.outputThumbKey].filter((key): key is string => Boolean(key));
   const deleted: string[] = [];
-  let cleanupFailed = false;
+  let failed = false;
 
   const storage = getStorage();
   for (const key of keys) {
@@ -249,9 +247,16 @@ export async function deleteRecord(
       await storage.delete(key);
       deleted.push(key);
     } catch (error) {
-      cleanupFailed = true;
+      failed = true;
       logger.warn({ err: error, taskId, key }, 'failed to delete output object');
     }
+  }
+
+  // 存储删除失败时不删除任务，避免留下无法回收的孤儿对象；管理员可稍后重试。
+  if (failed) {
+    throw new AppError('STORAGE_UNAVAILABLE', {
+      message: '图片存储暂不可用，请稍后重试删除',
+    });
   }
 
   await prisma.$transaction([
@@ -259,7 +264,7 @@ export async function deleteRecord(
     prisma.generationTask.delete({ where: { id: taskId } }),
   ]);
 
-  return { deletedOutput: deleted, cleanupFailed };
+  return { deletedOutput: deleted };
 }
 
 /** 记录页筛选用的风格选项（含已删除风格的任务不参与，只列当前风格）。 */

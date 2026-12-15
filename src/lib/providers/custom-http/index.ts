@@ -20,12 +20,20 @@ import type {
 import { getStringByPath } from './json-path';
 import { buildPollRequest, classifyPoll } from './poll';
 import { customHttpConfigSchema, type CustomHttpConfig, type TemplateVariables } from './schema';
-import { applyTemplate, buildFormData, flattenForForm } from './template';
+import {
+  applyTemplate,
+  applyTemplateString,
+  buildFormData,
+  flattenForForm,
+  templateRequiresImage,
+} from './template';
 
 /**
  * 自定义 HTTP 适配器（W07）。
- * 同步：一次 POST 直接返回图片（base64 或 URL）。
- * 异步：POST 返回任务 ID，随后按 pollPath 轮询状态。
+ * 兼容 W07 文档格式与早期简化格式：
+ * - 请求：method / path / headers / bodyType / body（旧：contentType / template）
+ * - 响应：imagePath / imageType / mimeTypePath（旧：encoding / mime）
+ * - 异步：statusRequest / resultImagePath / resultType（旧：pollPath / pollTemplate）
  */
 
 function normalizeBaseUrl(baseUrl: string): string {
@@ -34,6 +42,24 @@ function normalizeBaseUrl(baseUrl: string): string {
 
 function joinUrl(baseUrl: string, path: string): string {
   return `${normalizeBaseUrl(baseUrl)}/${path.replace(/^\/+/, '')}`;
+}
+
+function renderPath(path: string, vars: TemplateVariables): string {
+  return path.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, key: string) => {
+    if (key in vars) return encodeURIComponent(vars[key as keyof TemplateVariables] ?? '');
+    return match;
+  });
+}
+
+function applyHeaders(
+  headers: Record<string, string>,
+  vars: TemplateVariables,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    result[key] = applyTemplateString(value, vars);
+  }
+  return result;
 }
 
 function parseConfig(extraConfig: Record<string, unknown>): CustomHttpConfig {
@@ -47,23 +73,68 @@ function parseConfig(extraConfig: Record<string, unknown>): CustomHttpConfig {
   return parsed.data;
 }
 
-function buildVariables(input: ProviderGenerateInput, model: string): TemplateVariables {
+function buildVariables(
+  input: ProviderGenerateInput | null,
+  model: string,
+  apiKey: string,
+  taskId = '',
+): TemplateVariables {
   return {
-    prompt: input.prompt,
+    token: apiKey,
+    prompt: input?.prompt ?? '',
     model,
-    size: input.size ?? '1024x1024',
-    imageBase64: input.inputImage ? input.inputImage.buffer.toString('base64') : '',
-    imageMime: input.inputImage?.mime ?? '',
-    taskId: '',
+    size: input?.size ?? '1024x1024',
+    imageBase64: input?.inputImage ? input.inputImage.buffer.toString('base64') : '',
+    imageMime: input?.inputImage?.mime ?? '',
+    imageFile: '',
+    taskId,
+    providerTaskId: taskId,
+  };
+}
+
+function requestBodyType(config: CustomHttpConfig): 'json' | 'form' | 'multipart' {
+  return config.request.bodyType ?? config.request.contentType ?? 'json';
+}
+
+function requestTemplate(config: CustomHttpConfig): Record<string, unknown> {
+  return config.request.body ?? config.request.template ?? {};
+}
+
+function buildRequestBody(
+  config: CustomHttpConfig,
+  vars: TemplateVariables,
+  inputImage: ProviderGenerateInput['inputImage'],
+): { headers: Record<string, string>; body: BodyInit } {
+  const bodyType = requestBodyType(config);
+  const template = requestTemplate(config);
+
+  if (bodyType === 'form') {
+    return {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: flattenForForm(template, vars).toString(),
+    };
+  }
+
+  if (bodyType === 'multipart') {
+    return {
+      headers: {},
+      body: buildFormData(template, vars, inputImage),
+    };
+  }
+
+  return {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(applyTemplate(template, vars) ?? {}),
   };
 }
 
 async function extractImage(
   ref: string,
-  config: CustomHttpConfig,
+  encoding: 'base64' | 'url',
+  mime: string,
   options: { signal: AbortSignal; timeoutMs: number },
 ): Promise<ProviderImage> {
-  if (config.response.encoding === 'url') {
+  if (encoding === 'url') {
     return downloadImage(ref, options);
   }
 
@@ -72,7 +143,7 @@ async function extractImage(
   if (buffer.byteLength === 0) {
     throw new ProviderError('PROVIDER_BAD_RESPONSE', { message: '图片 base64 为空' });
   }
-  return { buffer, mime: config.response.mime || 'image/png' };
+  return { buffer, mime };
 }
 
 export function createCustomHttpAdapter(config: ResolvedProviderConfig): ProviderAdapter {
@@ -93,37 +164,37 @@ export function createCustomHttpAdapter(config: ResolvedProviderConfig): Provide
     async generate(input: ProviderGenerateInput): Promise<ProviderGenerateResult> {
       const parsed = parseConfig(config.extraConfig ?? {});
       const model = input.model || config.model;
-      const variables = buildVariables(input, model);
-      const url = joinUrl(config.baseUrl, parsed.request.path);
+      const variables = buildVariables(input, model, config.apiKey);
+      const url = joinUrl(config.baseUrl, renderPath(parsed.request.path, variables));
       await assertPublicUrl(url);
 
-      const applied = applyTemplate(parsed.request.template ?? {}, variables);
+      const template = requestTemplate(parsed);
+      if (templateRequiresImage(template) && !input.inputImage) {
+        throw new ProviderError('PROVIDER_BAD_REQUEST', {
+          message: '该配置要求输入图片',
+        });
+      }
+
       const headers: Record<string, string> = {
         Authorization: `Bearer ${config.apiKey}`,
         Accept: 'application/json',
-        ...parsed.request.headers,
+        ...applyHeaders(parsed.request.headers, variables),
       };
-
-      let body: BodyInit | undefined;
-      if (parsed.request.contentType === 'json') {
-        headers['Content-Type'] = 'application/json';
-        body = JSON.stringify(applied ?? {});
-      } else if (parsed.request.contentType === 'form') {
-        headers['Content-Type'] = 'application/x-www-form-urlencoded';
-        body = flattenForForm(parsed.request.template ?? {}, variables).toString();
-      } else {
-        body = buildFormData(parsed.request.template ?? {}, variables);
-      }
+      const isGet = parsed.request.method === 'GET';
+      const { headers: bodyHeaders, body } = isGet
+        ? { headers: {}, body: undefined }
+        : buildRequestBody(parsed, variables, input.inputImage);
+      Object.assign(headers, bodyHeaders);
 
       const response = await fetchWithTimeout(
         url,
-        { method: 'POST', headers, body },
+        { method: parsed.request.method, headers, body },
         { timeoutMs: input.timeoutMs, signal: input.signal },
       );
       await ensureOkResponse(response);
       const payload = await readJsonResponse(response);
 
-      if (parsed.async) {
+      if (parsed.async && parsed.async.enabled !== false) {
         const taskId = getStringByPath(payload, parsed.async.taskIdPath);
         if (!taskId) {
           throw new ProviderError('PROVIDER_BAD_RESPONSE', {
@@ -137,6 +208,12 @@ export function createCustomHttpAdapter(config: ResolvedProviderConfig): Provide
         };
       }
 
+      if (!parsed.response.imagePath) {
+        throw new ProviderError('PROVIDER_BAD_RESPONSE', {
+          message: '同步模式缺少 response.imagePath',
+        });
+      }
+
       const imageRef = getStringByPath(payload, parsed.response.imagePath);
       if (!imageRef) {
         const upstreamError = parsed.response.errorPath
@@ -147,12 +224,20 @@ export function createCustomHttpAdapter(config: ResolvedProviderConfig): Provide
         });
       }
 
+      const encoding =
+        parsed.response.imageType ?? parsed.response.encoding ?? 'base64';
+      const mime = parsed.response.mimeTypePath
+        ? (getStringByPath(payload, parsed.response.mimeTypePath) ?? parsed.response.mime)
+        : parsed.response.mime;
+
       return {
         kind: 'inline',
-        images: [await extractImage(imageRef, parsed, {
-          timeoutMs: input.timeoutMs,
-          signal: input.signal,
-        })],
+        images: [
+          await extractImage(imageRef, encoding, mime, {
+            timeoutMs: input.timeoutMs,
+            signal: input.signal,
+          }),
+        ],
       };
     },
 
@@ -161,7 +246,7 @@ export function createCustomHttpAdapter(config: ResolvedProviderConfig): Provide
       options: { signal: AbortSignal; timeoutMs: number },
     ): Promise<ProviderPollResult> {
       const parsed = parseConfig(config.extraConfig ?? {});
-      if (!parsed.async) {
+      if (!parsed.async || parsed.async.enabled === false) {
         throw new ProviderError('PROVIDER_BAD_REQUEST', { message: '该配置不是异步模式' });
       }
 
@@ -178,7 +263,7 @@ export function createCustomHttpAdapter(config: ResolvedProviderConfig): Provide
       await ensureOkResponse(response);
       const payload = await readJsonResponse(response);
 
-      const outcome = classifyPoll(payload, parsed.async);
+      const outcome = classifyPoll(payload, parsed.async, parsed.response);
 
       if (outcome.kind === 'pending') {
         return { kind: 'pending', nextPollAt: outcome.nextPollAt };
@@ -193,7 +278,8 @@ export function createCustomHttpAdapter(config: ResolvedProviderConfig): Provide
         images: [
           await extractImage(
             outcome.imageRef,
-            { ...parsed, response: { ...parsed.response, encoding: parsed.response.encoding } },
+            outcome.encoding,
+            outcome.mime ?? parsed.response.mime,
             options,
           ),
         ],
@@ -208,22 +294,61 @@ export function createCustomHttpAdapter(config: ResolvedProviderConfig): Provide
       timeoutMs: number;
     }): Promise<ProviderTestResult> {
       const startedAt = Date.now();
-      const url = normalizeBaseUrl(config.baseUrl);
+
+      let parsed: CustomHttpConfig;
+      try {
+        parsed = parseConfig(config.extraConfig ?? {});
+      } catch (error) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - startedAt,
+          message: error instanceof ProviderError ? '自定义配置不合法' : '连接失败',
+        };
+      }
+
+      const variables = buildVariables(null, config.model, config.apiKey);
+      const test = parsed.test;
+      const url = test
+        ? joinUrl(config.baseUrl, renderPath(test.path, variables))
+        : normalizeBaseUrl(config.baseUrl);
       await assertPublicUrl(url);
+
+      const method = test?.method ?? 'GET';
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${config.apiKey}`,
+        Accept: 'application/json',
+        ...(test?.headers ? applyHeaders(test.headers, variables) : {}),
+      };
+
+      let body: BodyInit | undefined;
+      if (test && method !== 'GET') {
+        const bodyType = test.bodyType ?? 'json';
+        const template = test.body ?? {};
+        if (bodyType === 'form') {
+          headers['Content-Type'] = 'application/x-www-form-urlencoded';
+          body = flattenForForm(template, variables).toString();
+        } else {
+          headers['Content-Type'] = 'application/json';
+          body = JSON.stringify(applyTemplate(template, variables) ?? {});
+        }
+      }
 
       try {
         const response = await fetchWithTimeout(
           url,
-          {
-            method: 'GET',
-            headers: {
-              Authorization: `Bearer ${config.apiKey}`,
-              Accept: 'application/json',
-            },
-          },
+          { method, headers, body },
           { timeoutMs, signal },
         );
         const latencyMs = Date.now() - startedAt;
+
+        if (response.status === 401 || response.status === 403) {
+          return {
+            ok: false,
+            httpStatus: response.status,
+            latencyMs,
+            message: '鉴权失败，请检查 Token',
+          };
+        }
 
         if (response.status >= 500) {
           return {
@@ -231,6 +356,15 @@ export function createCustomHttpAdapter(config: ResolvedProviderConfig): Provide
             httpStatus: response.status,
             latencyMs,
             message: `服务返回 ${response.status}`,
+          };
+        }
+
+        if (test && response.status === 404) {
+          return {
+            ok: false,
+            httpStatus: response.status,
+            latencyMs,
+            message: '测试路径返回 404，请检查 test.path',
           };
         }
 

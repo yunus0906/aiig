@@ -65,12 +65,15 @@ export function SettingsForm({ initial }: { initial: SettingsView }) {
       });
       const result = (await response.json().catch(() => null)) as
         | { success: true; data: { changedKeys: string[] } }
-        | { success: false; error: { message: string; fields?: Record<string, string> } }
+        | {
+            success: false;
+            error: { message: string; details?: { fields?: Record<string, string> } };
+          }
         | null;
 
       if (!response.ok || !result || !result.success) {
         const error = result && !result.success ? result.error : null;
-        setErrors(error?.fields ?? {});
+        setErrors(error?.details?.fields ?? {});
         toast.error(error?.message ?? '保存失败，请重试');
         return;
       }

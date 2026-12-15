@@ -11,7 +11,7 @@ const ARGON2_OPTIONS = {
   outputLen: 32,
 } as const;
 
-export const PASSWORD_MIN_LENGTH = 10;
+export const PASSWORD_MIN_LENGTH = 12;
 
 export async function hashPassword(password: string): Promise<string> {
   return hash(password, ARGON2_OPTIONS);

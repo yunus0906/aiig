@@ -83,6 +83,14 @@ const envSchema = z.object({
 
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   TZ: z.string().default('Asia/Shanghai'),
+}).superRefine((env, ctx) => {
+  if (env.WORKER_LOCK_TIMEOUT_MS <= env.MAX_TASK_SECONDS * 1000 + 60_000) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['WORKER_LOCK_TIMEOUT_MS'],
+      message: '必须大于 MAX_TASK_SECONDS + 60 秒，避免长任务被误回收',
+    });
+  }
 });
 
 export type AppEnv = z.infer<typeof envSchema>;

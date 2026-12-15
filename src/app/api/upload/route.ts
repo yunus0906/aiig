@@ -25,7 +25,7 @@ const MULTIPART_OVERHEAD_BYTES = 1024 * 1024;
  */
 export const POST = withApi('upload', async (request: NextRequest) => {
   const visitorId = await requireVisitorId(request);
-  const { maxSizeMb, maxPixels, perHour } = await getUploadSettings();
+  const { maxSizeMb, maxPixels, perHour, retentionDays } = await getUploadSettings();
   const maxBytes = maxSizeMb * 1024 * 1024;
 
   const declaredLength = Number(request.headers.get('content-length') ?? '0');
@@ -71,54 +71,68 @@ export const POST = withApi('upload', async (request: NextRequest) => {
   const thumbKey = inputThumbKey(visitorId, fileId);
 
   const storage = getStorage();
-  await storage.put({
-    key: storageKey,
-    body: processed.buffer,
-    contentType: processed.mime,
-    cacheControl: 'private, max-age=3600',
-  });
-  await storage.put({
-    key: thumbKey,
-    body: thumbnail,
-    contentType: 'image/webp',
-    cacheControl: 'private, max-age=3600',
-  });
+  let imageStored = false;
+  let thumbStored = false;
 
-  const record = await prisma.uploadedFile.create({
-    data: {
-      storageKey,
-      thumbKey,
-      purpose: 'input',
-      mimeType: processed.mime,
-      sizeBytes: processed.buffer.byteLength,
-      width: processed.width,
-      height: processed.height,
-      sha256: sha256Hex(raw),
-      visitorId,
-    },
-    select: {
-      id: true,
-      storageKey: true,
-      thumbKey: true,
-      width: true,
-      height: true,
-      mimeType: true,
-      sizeBytes: true,
-    },
-  });
+  try {
+    await storage.put({
+      key: storageKey,
+      body: processed.buffer,
+      contentType: processed.mime,
+      cacheControl: 'private, no-store',
+    });
+    imageStored = true;
 
-  return apiSuccess(
-    {
-      file: {
-        id: record.id,
-        key: record.storageKey,
-        thumbKey: record.thumbKey,
-        width: record.width,
-        height: record.height,
-        mimeType: record.mimeType,
-        sizeBytes: record.sizeBytes,
+    await storage.put({
+      key: thumbKey,
+      body: thumbnail,
+      contentType: 'image/webp',
+      cacheControl: 'private, no-store',
+    });
+    thumbStored = true;
+
+    const record = await prisma.uploadedFile.create({
+      data: {
+        storageKey,
+        thumbKey,
+        purpose: 'input',
+        mimeType: processed.mime,
+        sizeBytes: processed.buffer.byteLength,
+        width: processed.width,
+        height: processed.height,
+        sha256: sha256Hex(raw),
+        visitorId,
+        expiresAt: new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000),
       },
-    },
-    { status: 201 },
-  );
+      select: {
+        id: true,
+        storageKey: true,
+        thumbKey: true,
+        width: true,
+        height: true,
+        mimeType: true,
+        sizeBytes: true,
+      },
+    });
+
+    return apiSuccess(
+      {
+        file: {
+          id: record.id,
+          key: record.storageKey,
+          thumbKey: record.thumbKey,
+          width: record.width,
+          height: record.height,
+          mimeType: record.mimeType,
+          sizeBytes: record.sizeBytes,
+        },
+      },
+      { status: 201 },
+    );
+  } catch (error) {
+    // 数据库写入失败或第二张图写入失败时，清理已写入的对象，避免孤儿文件。
+    if (thumbStored) await storage.delete(thumbKey).catch(() => undefined);
+    if (imageStored) await storage.delete(storageKey).catch(() => undefined);
+    throw error;
+  }
 });

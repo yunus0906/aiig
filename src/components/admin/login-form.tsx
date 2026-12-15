@@ -48,12 +48,13 @@ export function LoginForm({ next }: { next: string }) {
       });
       const payload = (await response.json()) as {
         success: boolean;
-        error?: { message?: string; fields?: Record<string, string> };
+        error?: { message?: string; details?: { fields?: Record<string, string> } };
       };
 
       if (!response.ok || !payload.success) {
-        if (payload.error?.fields) {
-          for (const [field, message] of Object.entries(payload.error.fields)) {
+        const fields = payload.error?.details?.fields;
+        if (fields) {
+          for (const [field, message] of Object.entries(fields)) {
             if (field === 'username' || field === 'password') {
               form.setError(field, { message });
             }

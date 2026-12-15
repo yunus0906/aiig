@@ -51,10 +51,3 @@ export async function writeAuditLog(input: {
     logger.warn({ err: error, action: input.action }, 'failed to write audit log');
   }
 }
-
-/** 审计日志保留天数（清理脚本使用）。 */
-export async function purgeAuditLogs(olderThanDays: number): Promise<number> {
-  const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000);
-  const result = await prisma.adminAuditLog.deleteMany({ where: { createdAt: { lt: cutoff } } });
-  return result.count;
-}

@@ -31,11 +31,20 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   const payload = (await response.json().catch(() => null)) as
     | { success: true; data: T }
-    | { success: false; error: { code: string; message: string; fields?: FieldErrors } }
+    | {
+        success: false;
+        error: { code: string; message: string; details?: { fields?: FieldErrors } };
+      }
     | null;
 
   if (!payload) throw new ApiError('NETWORK_ERROR', '网络异常，请稍后重试');
-  if (!payload.success) throw new ApiError(payload.error.code, payload.error.message, payload.error.fields);
+  if (!payload.success) {
+    throw new ApiError(
+      payload.error.code,
+      payload.error.message,
+      payload.error.details?.fields,
+    );
+  }
   return payload.data;
 }
 

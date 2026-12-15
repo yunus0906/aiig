@@ -137,11 +137,16 @@ export function HomeClient({ styles, config }: { styles: PublicStyle[]; config: 
 
     const params = new URLSearchParams(window.location.search);
     const fromUrl = params.get('task');
+    const validFromUrl = fromUrl && UUID.test(fromUrl) ? fromUrl : null;
+    if (fromUrl && !validFromUrl) {
+      // 非法任务 ID 直接清理 URL，避免刷新后反复尝试。
+      window.history.replaceState(null, '', window.location.pathname);
+    }
     const saved = readSavedTask();
     // W14 §6：localStorage 只自动恢复进行中的任务，已完成/失败不自动弹出
     const savedActive = saved && (saved.status ?? 'processing') === 'processing' ? saved : null;
 
-    const taskId = fromUrl && UUID.test(fromUrl) ? fromUrl : savedActive?.taskId ?? null;
+    const taskId = validFromUrl ?? savedActive?.taskId ?? null;
     if (!taskId) return;
 
     if (saved && saved.taskId === taskId) {
@@ -169,7 +174,6 @@ export function HomeClient({ styles, config }: { styles: PublicStyle[]; config: 
       dispatch({ type: 'SUBMIT' });
       setSubmitting(true);
       setNotice(null);
-      setView(null);
 
       try {
         const response = await fetch('/api/generate', {
@@ -225,10 +229,11 @@ export function HomeClient({ styles, config }: { styles: PublicStyle[]; config: 
   }, [submit]);
 
   const handleRegenerate = useCallback(() => {
+    if (state.state === 'processing') return;
     idempotencyRef.current = null;
     dispatch({ type: 'RETRY' });
     void submit(true);
-  }, [submit]);
+  }, [state.state, submit]);
 
   function handleSave() {
     if (!view) return;
@@ -374,7 +379,7 @@ export function HomeClient({ styles, config }: { styles: PublicStyle[]; config: 
         </Alert>
       ) : null}
 
-      {state.state === 'completed' && view ? (
+      {view ? (
         <div>
           <ResultPanel
             view={view}

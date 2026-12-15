@@ -105,16 +105,18 @@ export async function getSettings(): Promise<SiteSettings> {
   };
 }
 
-/** 只读取上传相关设置，避免每个上传请求都解析全部字段。 */
+/** 读取上传与保留期设置，供上传/封面接口复用。 */
 export async function getUploadSettings(): Promise<{
   maxSizeMb: number;
   maxPixels: number;
   perHour: number;
+  retentionDays: number;
 }> {
   const settings = await getSettings();
   return {
     maxSizeMb: settings.uploadMaxSizeMb,
     maxPixels: settings.uploadMaxPixels,
     perHour: settings.uploadPerHour,
+    retentionDays: settings.retentionDays,
   };
 }

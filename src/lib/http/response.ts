@@ -43,13 +43,22 @@ function appErrorResponse(error: AppError, requestId: string): Response {
     error: {
       code: error.code,
       message: error.message,
-      ...(error.fields ? { fields: error.fields } : {}),
+      ...(error.fields ? { details: { fields: error.fields } } : {}),
     },
   };
 
+  const headers: Record<string, string> = { ...BASE_HEADERS, 'X-Request-Id': requestId };
+  if (error.status === 429) {
+    const resetAt = error.details?.resetAt;
+    const resetTime = typeof resetAt === 'string' ? new Date(resetAt).getTime() : Number.NaN;
+    if (Number.isFinite(resetTime)) {
+      headers['Retry-After'] = String(Math.max(1, Math.ceil((resetTime - Date.now()) / 1000)));
+    }
+  }
+
   return new Response(JSON.stringify(body), {
     status: error.status,
-    headers: { ...BASE_HEADERS, 'X-Request-Id': requestId },
+    headers,
   });
 }
 
@@ -68,7 +77,10 @@ export function apiFailure(
   }
 
   // 存储层错误统一映射 503，避免上传/封面/媒体接口返回 500。
-  if (error instanceof StorageUnavailableError) {
+  if (
+    error instanceof StorageUnavailableError ||
+    (error instanceof Error && error.name === 'StorageUnavailableError')
+  ) {
     logger.warn({ err: error, route: context.route }, 'storage unavailable');
     return appErrorResponse(new AppError('STORAGE_UNAVAILABLE'), context.requestId);
   }
@@ -77,7 +89,7 @@ export function apiFailure(
     const fields = fieldsFromZod(error);
     const body = {
       success: false,
-      error: { code: 'VALIDATION_ERROR', message: '请求参数有误', fields },
+      error: { code: 'VALIDATION_ERROR', message: '请求参数有误', details: { fields } },
     };
     return new Response(JSON.stringify(body), {
       status: 400,

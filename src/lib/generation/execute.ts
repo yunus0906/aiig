@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { GenerationTask } from '@prisma/client';
 import sharp from 'sharp';
 
@@ -8,11 +7,11 @@ import { prisma } from '@/lib/db';
 import { AppError, type ErrorCode } from '@/lib/http/errors';
 import { createThumbnail } from '@/lib/images/process';
 import { logger } from '@/lib/logger';
-import { downloadImage } from '@/lib/providers/http';
 import { ProviderError } from '@/lib/providers/errors';
 import { createAdapter } from '@/lib/providers/registry';
 import { ensureAdaptersRegistered } from '@/lib/providers';
 import type { InputImage, ProviderAdapter, ResolvedProviderConfig } from '@/lib/providers/types';
+import { getSettings } from '@/lib/settings';
 import { getStorage } from '@/lib/storage';
 import { outputImageKey, outputThumbKey } from '@/lib/storage/keys';
 import type { StorageDriver } from '@/lib/storage/types';
@@ -196,8 +195,6 @@ async function persistOutput(
   storage: StorageDriver,
 ): Promise<void> {
   const normalized = await normalizeOutput(image);
-  const assetId = randomUUID();
-
   const imageKey = outputImageKey(task.visitorId, task.id, normalized.ext);
   const thumbKey = outputThumbKey(task.visitorId, task.id);
 
@@ -219,6 +216,7 @@ async function persistOutput(
     });
 
     const meta = await sharp(normalized.buffer).metadata();
+    const settings = await getSettings();
 
     await prisma.uploadedFile.create({
       data: {
@@ -231,6 +229,7 @@ async function persistOutput(
         height: meta.height ?? 0,
         sha256: sha256Hex(normalized.buffer),
         visitorId: task.visitorId,
+        expiresAt: new Date(Date.now() + settings.retentionDays * 24 * 60 * 60 * 1000),
       },
     });
   } catch (error) {
@@ -240,7 +239,6 @@ async function persistOutput(
     throw error;
   }
 
-  void assetId;
   await markTaskCompleted(task, { imageKey, thumbKey });
 }
 
@@ -328,7 +326,9 @@ export async function executeTask(
         error.code === 'FILE_NOT_FOUND'
           ? 'INTERNAL_ERROR'
           : (error.code as ErrorCode);
-      await retryOrFail(task, code);
+      const retryable =
+        error.code !== 'IMAGE_TOO_LARGE_FOR_EDIT' && error.code !== 'UPLOAD_INVALID_IMAGE';
+      await retryOrFail(task, code, undefined, retryable);
       return;
     }
     if (error instanceof Error && error.name === 'StorageUnavailableError') {
@@ -405,13 +405,4 @@ export async function pollTask(task: GenerationTask, deps: ExecuteDeps = {}): Pr
     logger.error({ err: error, taskId: task.id }, 'generation poll crashed');
     await handlePollError(task, 'INTERNAL_ERROR', true);
   }
-}
-
-/** 下载上游返回的 URL 图片（W10 §6.4），带 30MB 限制。 */
-export async function fetchOutputFromUrl(url: string): Promise<OutputImage> {
-  const { buffer, mime } = await downloadImage(url, {
-    timeoutMs: 60_000,
-    maxBytes: 30 * 1024 * 1024,
-  });
-  return { buffer, mime };
 }

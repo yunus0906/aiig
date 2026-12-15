@@ -82,11 +82,6 @@ export async function destroySessionByToken(token: string): Promise<void> {
     .catch(() => undefined);
 }
 
-export async function destroyAllSessions(adminUserId: string): Promise<number> {
-  const result = await prisma.adminSession.deleteMany({ where: { adminUserId } });
-  return result.count;
-}
-
 export function sessionCookieOptions(maxAgeSeconds: number) {
   return {
     httpOnly: true,
@@ -103,13 +98,6 @@ export function applySessionCookie(
   maxAgeSeconds: number,
 ): void {
   response.cookies.set(ADMIN_SESSION_COOKIE, token, sessionCookieOptions(maxAgeSeconds));
-}
-
-export function clearSessionCookie(response: NextResponse): void {
-  response.cookies.set(ADMIN_SESSION_COOKIE, '', {
-    ...sessionCookieOptions(0),
-    maxAge: 0,
-  });
 }
 
 /** 从请求中读取令牌（路由处理器使用）。 */

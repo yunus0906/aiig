@@ -29,7 +29,7 @@ export function DeleteRecordButton({ taskId, status }: { taskId: string; status:
     try {
       const response = await fetch(`/api/admin/records/${taskId}`, { method: 'DELETE' });
       const payload = (await response.json().catch(() => null)) as
-        | { success: true; data: { cleanupFailed: boolean } }
+        | { success: true; data: { deletedOutput: string[] } }
         | { success: false; error: { message: string } }
         | null;
 
@@ -38,11 +38,7 @@ export function DeleteRecordButton({ taskId, status }: { taskId: string; status:
         return;
       }
 
-      if (payload.data.cleanupFailed) {
-        toast.warning('记录已删除，部分图片可能残留在存储中');
-      } else {
-        toast.success('记录已删除');
-      }
+      toast.success('记录已删除');
       router.push('/admin/records');
       router.refresh();
     } catch {

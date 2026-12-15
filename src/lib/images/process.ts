@@ -11,7 +11,7 @@ const MAX_LONG_EDGE = 2048;
 
 export type ProcessedImage = {
   buffer: Buffer;
-  mime: 'image/webp';
+  mime: 'image/png' | 'image/jpeg';
   ext: ImageExt;
   width: number;
   height: number;
@@ -22,25 +22,35 @@ function normalize(buffer: Buffer) {
   return sharp(buffer, { failOn: 'error' }).rotate();
 }
 
-/** 输入图：长边不超过 2048，不放大，输出 WebP。 */
+/** 输入图：长边不超过 2048，不放大；PNG 保留 PNG，其余转 JPEG。 */
 export async function processInputImage(buffer: Buffer): Promise<ProcessedImage> {
-  const { data, info } = await normalize(buffer)
-    .resize({
-      width: MAX_LONG_EDGE,
-      height: MAX_LONG_EDGE,
-      fit: 'inside',
-      withoutEnlargement: true,
-    })
-    .webp({ quality: 90, effort: 4 })
-    .toBuffer({ resolveWithObject: true });
+  const metadata = await sharp(buffer, { failOn: 'error' }).metadata();
+  const keepPng = metadata.format === 'png';
 
-  return { buffer: data, mime: 'image/webp', ext: 'webp', width: info.width, height: info.height };
+  const pipeline = normalize(buffer).resize({
+    width: MAX_LONG_EDGE,
+    height: MAX_LONG_EDGE,
+    fit: 'inside',
+    withoutEnlargement: true,
+  });
+
+  const { data, info } = keepPng
+    ? await pipeline.png({ compressionLevel: 6 }).toBuffer({ resolveWithObject: true })
+    : await pipeline.jpeg({ quality: 90, mozjpeg: true }).toBuffer({ resolveWithObject: true });
+
+  return {
+    buffer: data,
+    mime: keepPng ? 'image/png' : 'image/jpeg',
+    ext: keepPng ? 'png' : 'jpg',
+    width: info.width,
+    height: info.height,
+  };
 }
 
-/** 列表缩略图：宽 480，保持比例。 */
+/** 列表缩略图：最长边 480，保持比例。 */
 export async function createThumbnail(buffer: Buffer, width = 480): Promise<Buffer> {
   return normalize(buffer)
-    .resize({ width, fit: 'inside', withoutEnlargement: true })
+    .resize({ width, height: width, fit: 'inside', withoutEnlargement: true })
     .webp({ quality: 75, effort: 4 })
     .toBuffer();
 }
@@ -63,13 +73,4 @@ export async function processStyleCoverThumb(buffer: Buffer): Promise<Buffer> {
     .resize({ width: 480, height: 640, fit: 'cover', position: 'centre' })
     .webp({ quality: 75, effort: 4 })
     .toBuffer();
-}
-
-/** 生成结果图：只做格式统一与方向校正，不改变尺寸。 */
-export async function processOutputImage(buffer: Buffer): Promise<ProcessedImage> {
-  const { data, info } = await normalize(buffer)
-    .webp({ quality: 92, effort: 4 })
-    .toBuffer({ resolveWithObject: true });
-
-  return { buffer: data, mime: 'image/webp', ext: 'webp', width: info.width, height: info.height };
 }

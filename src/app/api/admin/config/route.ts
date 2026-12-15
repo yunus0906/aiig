@@ -88,16 +88,16 @@ export const PUT = withApi('admin/config:save', async (request: NextRequest) => 
     });
   }
 
-  // 停用当前默认配置时，必须已经有另一条默认配置接手
-  if (existing?.isDefault && !input.isDefault && !input.enabled) {
+  // 取消当前默认配置前，必须已经有另一条默认配置接手，避免出现“零默认”导致前台不可用。
+  if (existing?.isDefault && !input.isDefault) {
     const otherDefault = await prisma.providerConfig.findFirst({
       where: { isDefault: true, id: { not: existing.id } },
       select: { id: true },
     });
     if (!otherDefault) {
       throw new AppError('VALIDATION_ERROR', {
-        fields: { enabled: '请先指定新的默认配置' },
-        message: '请先指定新的默认配置',
+        fields: { isDefault: '请先将其他配置设为默认' },
+        message: '请先将其他配置设为默认',
       });
     }
   }

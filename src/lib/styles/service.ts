@@ -3,8 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { AppError } from '@/lib/http/errors';
 import { logger } from '@/lib/logger';
-import { mediaUrl } from '@/lib/storage';
-import { getStorage } from '@/lib/storage';
+import { getStorage, styleCoverUrl } from '@/lib/storage';
 
 import type { StylePatch } from './schema';
 
@@ -48,8 +47,8 @@ export function toPublicStyle(row: StyleRow): PublicStyle {
   return {
     id: row.id,
     name: row.name,
-    coverUrl: mediaUrl(row.coverKey),
-    coverThumbUrl: mediaUrl(row.coverThumbKey ?? row.coverKey),
+    coverUrl: styleCoverUrl(row.coverKey),
+    coverThumbUrl: styleCoverUrl(row.coverThumbKey ?? row.coverKey),
     description: row.description,
   };
 }
@@ -112,6 +111,16 @@ export async function resolveCoverFile(
   return { storageKey: file.storageKey, thumbKey: file.thumbKey };
 }
 
+async function assertStyleNameAvailable(name: string, excludeId?: string): Promise<void> {
+  const existing = await prisma.style.findFirst({
+    where: { name, ...(excludeId ? { id: { not: excludeId } } : {}) },
+    select: { id: true },
+  });
+  if (existing) {
+    throw new AppError('STYLE_NAME_EXISTS');
+  }
+}
+
 /** 新建风格：排序值缺省为当前最大值 + 10。 */
 export async function createStyle(input: {
   name: string;
@@ -121,6 +130,8 @@ export async function createStyle(input: {
   sortOrder?: number;
   cover: { storageKey: string; thumbKey: string | null };
 }): Promise<StyleRow> {
+  await assertStyleNameAvailable(input.name);
+
   let sortOrder = input.sortOrder;
   if (sortOrder === undefined) {
     const max = await prisma.style.aggregate({ _max: { sortOrder: true } });
@@ -185,6 +196,10 @@ export async function updateStyle(
 ): Promise<UpdateStyleResult> {
   const existing = await findStyle(id);
   if (!existing) throw new AppError('STYLE_NOT_FOUND');
+
+  if (patch.name !== undefined && patch.name !== existing.name) {
+    await assertStyleNameAvailable(patch.name, id);
+  }
 
   const data: Prisma.StyleUpdateInput = {};
   if (patch.name !== undefined) data.name = patch.name;

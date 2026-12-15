@@ -32,7 +32,7 @@ export const PUT = withApi('admin/settings:update', async (request: NextRequest)
     throw new AppError('SETTINGS_INVALID', { fields: fieldsFromZod(parsed.error) });
   }
 
-  const { settings, changedKeys, before } = await updateSettings(parsed.data);
+  const { settings, changedKeys, before } = await updateSettings(parsed.data, admin.id);
 
   if (changedKeys.length > 0) {
     await writeAuditLog({

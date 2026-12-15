@@ -3,6 +3,7 @@ import type { NextRequest } from 'next/server';
 
 import { readSessionTokenFromRequest, findSessionAdmin } from '@/lib/auth/session';
 import { optionalVisitorId } from '@/lib/auth/visitor-request';
+import { prisma } from '@/lib/db';
 import { newRequestId } from '@/lib/logger';
 import { AppError } from '@/lib/http/errors';
 import { apiFailure } from '@/lib/http/response';
@@ -14,9 +15,9 @@ export const runtime = 'nodejs';
 type RouteContext = { params: Promise<{ key: string[] }> };
 
 function cacheControlFor(key: string): string {
-  return key.startsWith('styles/')
-    ? 'public, max-age=31536000, immutable'
-    : 'private, max-age=3600';
+  if (key.startsWith('styles/')) return 'public, max-age=31536000, immutable';
+  if (key.startsWith('input/')) return 'private, no-store';
+  return 'private, max-age=3600';
 }
 
 /**
@@ -30,7 +31,17 @@ async function ensureReadable(request: NextRequest, key: string): Promise<void> 
 
   const visitorId = await optionalVisitorId(request);
   const segments = key.split('/');
-  if (visitorId && segments[1] === visitorId) return;
+  if (visitorId && segments[1] === visitorId) {
+    // 反向查库确认对象确实属于该访客，避免仅凭 URL 路径放行。
+    const file = await prisma.uploadedFile.findFirst({
+      where: {
+        visitorId,
+        OR: [{ storageKey: key }, { thumbKey: key }],
+      },
+      select: { id: true },
+    });
+    if (file) return;
+  }
 
   const token = readSessionTokenFromRequest(request);
   if (token) {
@@ -38,7 +49,7 @@ async function ensureReadable(request: NextRequest, key: string): Promise<void> 
     if (admin) return;
   }
 
-  throw new AppError('UPLOAD_NOT_FOUND');
+  throw new AppError('FILE_NOT_FOUND');
 }
 
 async function handle(request: NextRequest, context: RouteContext, withBody: boolean) {
@@ -49,7 +60,7 @@ async function handle(request: NextRequest, context: RouteContext, withBody: boo
     const key = segments.join('/');
 
     if (!isValidStorageKey(key)) {
-      throw new AppError('UPLOAD_NOT_FOUND');
+      throw new AppError('FILE_NOT_FOUND');
     }
 
     await ensureReadable(request, key);
@@ -57,7 +68,7 @@ async function handle(request: NextRequest, context: RouteContext, withBody: boo
     const storage = getStorage();
     const info = await storage.head(key);
     if (!info) {
-      throw new AppError('UPLOAD_NOT_FOUND');
+      throw new AppError('FILE_NOT_FOUND');
     }
 
     const headers = new Headers({
@@ -82,7 +93,7 @@ async function handle(request: NextRequest, context: RouteContext, withBody: boo
 
     const object = await storage.get(key);
     if (!object) {
-      throw new AppError('UPLOAD_NOT_FOUND');
+      throw new AppError('FILE_NOT_FOUND');
     }
 
     const stream = Readable.toWeb(object.body) as unknown as ReadableStream<Uint8Array>;

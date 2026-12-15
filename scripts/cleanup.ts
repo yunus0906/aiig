@@ -29,6 +29,8 @@ async function main() {
     tasks: 0,
     outputObjects: 0,
     inputFiles: 0,
+    styleCovers: 0,
+    workerHeartbeats: 0,
     failures: 0,
   };
 
@@ -62,6 +64,16 @@ async function main() {
         })
       ).count;
 
+  stats.workerHeartbeats = DRY_RUN
+    ? await prisma.systemSetting.count({
+        where: { key: { startsWith: 'worker.heartbeat.' }, updatedAt: { lt: daysAgo(7) } },
+      })
+    : (
+        await prisma.systemSetting.deleteMany({
+          where: { key: { startsWith: 'worker.heartbeat.' }, updatedAt: { lt: daysAgo(7) } },
+        })
+      ).count;
+
   const expiredTasks = await prisma.generationTask.findMany({
     where: {
       status: { in: ['completed', 'failed'] },
@@ -75,7 +87,7 @@ async function main() {
     ? await prisma.generationTask.count({
         where: { status: { in: ['completed', 'failed'] }, createdAt: { lt: retentionCutoff } },
       })
-    : expiredTasks.length;
+    : 0;
 
   if (DRY_RUN) {
     for (const task of expiredTasks) {
@@ -96,20 +108,26 @@ async function main() {
     );
 
     if (!DRY_RUN) {
+      let failed = false;
       for (const key of keys) {
         try {
           await storage.delete(key);
           stats.outputObjects += 1;
         } catch (error) {
+          failed = true;
           stats.failures += 1;
           logger.warn({ err: error, taskId: task.id, key }, 'cleanup delete object failed');
         }
       }
 
+      // 对象删除失败时保留任务，下一次清理可重试，避免产生不可回收的孤儿对象。
+      if (failed) continue;
+
       await prisma.$transaction([
         prisma.uploadedFile.deleteMany({ where: { storageKey: { in: keys } } }),
         prisma.generationTask.delete({ where: { id: task.id } }),
       ]);
+      stats.tasks += 1;
     } else {
       stats.outputObjects += keys.length;
     }
@@ -130,17 +148,57 @@ async function main() {
     if (referenced) continue;
 
     if (!DRY_RUN) {
+      let failed = false;
       for (const key of [file.storageKey, file.thumbKey].filter((key): key is string => Boolean(key))) {
         try {
           await storage.delete(key);
         } catch (error) {
+          failed = true;
           stats.failures += 1;
           logger.warn({ err: error, fileId: file.id, key }, 'cleanup delete input failed');
         }
       }
+      if (failed) continue;
       await prisma.uploadedFile.delete({ where: { id: file.id } });
     }
     stats.inputFiles += 1;
+  }
+
+  // 未被任何风格引用的封面上传（上传后放弃保存/替换后残留）。
+  const styles = await prisma.style.findMany({
+    select: { coverKey: true, coverThumbKey: true },
+  });
+  const referencedCovers = new Set<string>();
+  for (const style of styles) {
+    referencedCovers.add(style.coverKey);
+    if (style.coverThumbKey) referencedCovers.add(style.coverThumbKey);
+  }
+
+  const coverFiles = await prisma.uploadedFile.findMany({
+    where: { purpose: 'style_cover', createdAt: { lt: retentionCutoff } },
+    select: { id: true, storageKey: true, thumbKey: true },
+    take: DRY_RUN ? 200 : undefined,
+  });
+
+  for (const file of coverFiles) {
+    if (referencedCovers.has(file.storageKey)) continue;
+    if (file.thumbKey && referencedCovers.has(file.thumbKey)) continue;
+
+    if (!DRY_RUN) {
+      let failed = false;
+      for (const key of [file.storageKey, file.thumbKey].filter((key): key is string => Boolean(key))) {
+        try {
+          await storage.delete(key);
+        } catch (error) {
+          failed = true;
+          stats.failures += 1;
+          logger.warn({ err: error, fileId: file.id, key }, 'cleanup delete style cover failed');
+        }
+      }
+      if (failed) continue;
+      await prisma.uploadedFile.delete({ where: { id: file.id } });
+    }
+    stats.styleCovers += 1;
   }
 
   logger.info(stats, DRY_RUN ? 'cleanup dry-run finished' : 'cleanup finished');

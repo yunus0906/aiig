@@ -133,7 +133,10 @@ const KEY_TO_FIELD: Record<string, keyof SiteSettings> = {
 };
 
 /** 部分更新：按 key 合并，返回变更键与旧值（黑名单不记录全文）。 */
-export async function updateSettings(patch: SettingsPatch): Promise<{
+export async function updateSettings(
+  patch: SettingsPatch,
+  updatedBy?: string,
+): Promise<{
   settings: SiteSettings;
   changedKeys: string[];
   before: Record<string, unknown>;
@@ -157,12 +160,13 @@ export async function updateSettings(patch: SettingsPatch): Promise<{
   }
 
   if (changes.length > 0) {
+    const ownership = updatedBy ? { updatedBy } : {};
     await prisma.$transaction(
       changes.map((change) =>
         prisma.systemSetting.upsert({
           where: { key: change.key },
-          create: { key: change.key, value: change.value as never },
-          update: { value: change.value as never },
+          create: { key: change.key, value: change.value as never, ...ownership },
+          update: { value: change.value as never, ...ownership },
         }),
       ),
     );

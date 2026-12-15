@@ -72,11 +72,8 @@ export async function enforceRateLimit(
   return result;
 }
 
-/** 清理历史窗口计数（由 cleanup 脚本调用）。 */
-export async function purgeRateLimitCounters(olderThanDays: number): Promise<number> {
-  const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000);
-  const result = await prisma.rateLimitCounter.deleteMany({
-    where: { windowStart: { lt: cutoff } },
-  });
-  return result.count;
+/** 成功后清空指定维度的计数（登录成功重置失败次数）。 */
+export async function resetRateLimit(bucket: string, key: string): Promise<void> {
+  const keyHash = hashIdentifier(`${bucket}:${key}`);
+  await prisma.rateLimitCounter.deleteMany({ where: { bucket, keyHash } });
 }

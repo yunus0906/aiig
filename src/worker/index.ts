@@ -1,5 +1,6 @@
 import { hostname } from 'node:os';
 
+import { hashIdentifier } from '@/lib/crypto/hash';
 import { prisma } from '@/lib/db';
 import { getEnv } from '@/lib/env';
 import { logger } from '@/lib/logger';
@@ -10,6 +11,7 @@ import {
   claimPollTasks,
   failOverdueTasks,
   recoverStuckTasks,
+  releaseWorkerTasks,
 } from '@/lib/generation/queue';
 
 /**
@@ -18,6 +20,7 @@ import {
  */
 
 const WORKER_ID = `${hostname()}:${process.pid}`;
+const HEARTBEAT_KEY = `worker.heartbeat.${hashIdentifier(WORKER_ID).slice(0, 32)}`;
 const HEARTBEAT_INTERVAL_MS = 10_000;
 const SHUTDOWN_GRACE_MS = 30_000;
 
@@ -31,11 +34,20 @@ function sleep(ms: number): Promise<void> {
 
 async function writeHeartbeat(): Promise<void> {
   try {
-    await prisma.systemSetting.upsert({
-      where: { key: 'worker.lastSeenAt' },
-      update: { value: new Date().toISOString() },
-      create: { key: 'worker.lastSeenAt', value: new Date().toISOString() },
-    });
+    const now = new Date().toISOString();
+    await Promise.all([
+      prisma.systemSetting.upsert({
+        where: { key: 'worker.lastSeenAt' },
+        update: { value: now },
+        create: { key: 'worker.lastSeenAt', value: now },
+      }),
+      // 每个 Worker 独立心跳，崩溃恢复时据此判断 locked_by 是否还活着。
+      prisma.systemSetting.upsert({
+        where: { key: HEARTBEAT_KEY },
+        update: { value: now },
+        create: { key: HEARTBEAT_KEY, value: now },
+      }),
+    ]);
   } catch (error) {
     logger.warn({ err: error }, 'worker heartbeat failed');
   }
@@ -101,6 +113,13 @@ async function mainLoop(): Promise<void> {
   logger.info({ inflight: inflight.size }, 'worker stopping, waiting for running tasks');
   const grace = sleep(SHUTDOWN_GRACE_MS);
   await Promise.race([Promise.allSettled([...inflight.values()]), grace]);
+
+  try {
+    await releaseWorkerTasks(WORKER_ID);
+  } catch (error) {
+    logger.error({ err: error }, 'failed to release tasks on shutdown');
+  }
+
   await prisma.$disconnect();
   logger.info('worker stopped');
   process.exit(0);
