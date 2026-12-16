@@ -16,11 +16,12 @@ import {
   toProviderConfigView,
 } from '@/lib/providers/config';
 import { adapterTypeOptions, capabilityPayloadFor, modelSuggestionsFor } from '@/lib/providers/descriptors';
+import { providerTypeOptions } from '@/lib/providers/provider-types';
 
 export const runtime = 'nodejs';
 
 /**
- * GET /api/admin/config —— 配置列表（Token 只返回 hasToken）
+ * GET /api/admin/config —— 配置列表（仅管理员；API Key 回显供编辑弹窗密码框使用）
  * PUT /api/admin/config —— 新建（无 id，201）或更新（200）
  * DELETE /api/admin/config?id= —— 删除（被任务引用或为默认时拒绝）
  */
@@ -54,6 +55,7 @@ export const GET = withApi('admin/config:list', async (request: NextRequest) => 
     configs: rows.map(toProviderConfigView),
     defaultConfigId: defaults?.id ?? null,
     adapterTypes: adapters,
+    providerTypes: providerTypeOptions(),
   });
 });
 
@@ -130,6 +132,8 @@ export const PUT = withApi('admin/config:save', async (request: NextRequest) => 
           baseUrl: input.baseUrl,
           tokenEncrypted: encryptToken(token),
           adapterType: input.adapterType,
+          providerType: input.providerType,
+          apiMode: input.apiMode,
           defaultModel: input.defaultModel,
           timeoutSeconds: input.timeoutSeconds,
           enabled: input.enabled,
@@ -147,6 +151,8 @@ export const PUT = withApi('admin/config:save', async (request: NextRequest) => 
         baseUrl: input.baseUrl,
         ...(token ? { tokenEncrypted: encryptToken(token) } : {}),
         adapterType: input.adapterType,
+        providerType: input.providerType,
+        apiMode: input.apiMode,
         defaultModel: input.defaultModel,
         timeoutSeconds: input.timeoutSeconds,
         enabled: input.enabled,
@@ -166,6 +172,8 @@ export const PUT = withApi('admin/config:save', async (request: NextRequest) => 
     meta: {
       name: saved.name,
       adapterType: saved.adapterType,
+      providerType: saved.providerType,
+      apiMode: saved.apiMode,
       model: saved.defaultModel,
       enabled: saved.enabled,
       isDefault: saved.isDefault,

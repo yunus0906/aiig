@@ -22,6 +22,25 @@ enum AdapterType {
   @@map("adapter_type")
 }
 
+enum ProviderType {
+  openai
+  google
+  xai
+  bytedance
+  new_api
+  sub2api_async
+  fal
+
+  @@map("provider_type")
+}
+
+enum ApiMode {
+  images
+  responses
+
+  @@map("api_mode")
+}
+
 enum TaskStatus {
   pending
   processing
@@ -117,6 +136,8 @@ model ProviderConfig {
   baseUrl         String     @map("base_url")
   tokenEncrypted  String     @map("token_encrypted")
   adapterType     AdapterType @map("adapter_type")
+  providerType    ProviderType @default(openai) @map("provider_type")
+  apiMode         ApiMode    @default(images) @map("api_mode")
   defaultModel    String     @map("default_model") @db.VarChar(128)
   timeoutSeconds  Int        @default(120) @map("timeout_seconds")
   enabled         Boolean    @default(true)

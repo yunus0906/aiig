@@ -1,9 +1,11 @@
+import type { ProviderType } from '@prisma/client';
 import { z } from 'zod';
 
 import { getEnv } from '@/lib/env';
 
 import { customHttpConfigSchema } from './custom-http/schema';
 import { isKnownAdapterType } from './descriptors';
+import { API_MODES, PROVIDER_TYPES, isKnownProviderType, supportsResponses } from './provider-types';
 
 /**
  * Provider 配置表单校验（W08 §4.2）。
@@ -11,10 +13,6 @@ import { isKnownAdapterType } from './descriptors';
  */
 
 const ADAPTER_VALUES = ['openai_images', 'custom_http', 'mock'] as const;
-
-function normalizeBaseUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, '');
-}
 
 function isLocalHost(host: string): boolean {
   const normalized = host.toLowerCase();
@@ -26,23 +24,34 @@ function isLocalHost(host: string): boolean {
   );
 }
 
+/**
+ * 保存前只做 trim：末尾带 `/` 时由 resolveEndpoint 直接拼接接口路径（与后台提示一致）。
+ * New API 站点地址末尾的 `/v1`、`/v1beta` 等版本后缀会自动去除。
+ */
+export function normalizeProviderBaseUrl(providerType: ProviderType, raw: string): string {
+  const trimmed = raw.trim();
+  if (providerType === 'new_api') {
+    return trimmed
+      .replace(/\/+$/, '')
+      .replace(/\/v\d+[a-z0-9]*$/i, '');
+  }
+  return trimmed;
+}
+
 export const providerConfigBaseSchema = z.object({
   id: z.uuid().optional(),
   name: z.string().trim().min(2, '名称至少 2 个字符').max(64, '名称最多 64 个字符'),
   baseUrl: z
     .string()
     .trim()
-    .min(1, '请填写 Base URL')
+    .min(1, '请填写 API URL')
     .max(2048)
-    .transform(normalizeBaseUrl)
-    .refine((value) => /^https?:\/\//i.test(value), 'Base URL 必须是以 http(s):// 开头'),
+    .refine((value) => /^https?:\/\//i.test(value), 'API URL 必须是以 http(s):// 开头'),
   token: z.string().max(500, 'Token 过长').optional(),
   adapterType: z.enum(ADAPTER_VALUES, '请选择适配器类型'),
-  defaultModel: z
-    .string()
-    .trim()
-    .min(1, '请填写模型名称')
-    .max(128, '模型名称最多 128 个字符'),
+  providerType: z.enum(PROVIDER_TYPES, '请选择服务商类型').default('openai'),
+  apiMode: z.enum(API_MODES, '请选择 API 接口').default('images'),
+  defaultModel: z.string().trim().min(1, '请填写模型 ID').max(128, '模型 ID 最多 128 个字符'),
   timeoutSeconds: z.coerce
     .number()
     .int('超时必须是整数')
@@ -54,9 +63,15 @@ export const providerConfigBaseSchema = z.object({
   extraConfig: z.unknown().optional(),
 });
 
+function normalizeConfigValues<T extends { providerType: ProviderType; baseUrl: string }>(value: T): T {
+  return { ...value, baseUrl: normalizeProviderBaseUrl(value.providerType, value.baseUrl) };
+}
+
 type ProviderRefinementInput = {
   baseUrl: string;
   adapterType: string;
+  providerType: string;
+  apiMode: string;
   extraConfig?: unknown;
 };
 
@@ -70,7 +85,7 @@ function collectProviderConfigIssues(value: ProviderRefinementInput): Refinement
   try {
     url = new URL(value.baseUrl);
   } catch {
-    issues.push({ path: ['baseUrl'], message: 'Base URL 不是合法的地址' });
+    issues.push({ path: ['baseUrl'], message: 'API URL 不是合法的地址' });
     return issues;
   }
 
@@ -82,6 +97,14 @@ function collectProviderConfigIssues(value: ProviderRefinementInput): Refinement
   if (!isKnownAdapterType(value.adapterType)) {
     issues.push({ path: ['adapterType'], message: '不支持的适配器类型' });
     return issues;
+  }
+
+  if (
+    isKnownProviderType(value.providerType) &&
+    value.apiMode === 'responses' &&
+    !supportsResponses(value.providerType)
+  ) {
+    issues.push({ path: ['apiMode'], message: '当前服务商不支持 Responses API' });
   }
 
   const hasExtra = value.extraConfig !== undefined && value.extraConfig !== null;
@@ -105,11 +128,13 @@ function collectProviderConfigIssues(value: ProviderRefinementInput): Refinement
   return issues;
 }
 
-export const providerConfigInputSchema = providerConfigBaseSchema.superRefine((value, ctx) => {
-  for (const issue of collectProviderConfigIssues(value)) {
-    ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });
-  }
-});
+export const providerConfigInputSchema = providerConfigBaseSchema
+  .transform(normalizeConfigValues)
+  .superRefine((value, ctx) => {
+    for (const issue of collectProviderConfigIssues(value)) {
+      ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });
+    }
+  });
 
 /**
  * 草稿测试连接：W08 §4.4 的 draft 不包含名称，允许直接测试未保存配置。
@@ -117,6 +142,7 @@ export const providerConfigInputSchema = providerConfigBaseSchema.superRefine((v
 export const providerConfigDraftSchema = providerConfigBaseSchema
   .omit({ name: true })
   .extend({ existingId: z.uuid().optional() })
+  .transform(normalizeConfigValues)
   .superRefine((value, ctx) => {
     for (const issue of collectProviderConfigIssues(value)) {
       ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });

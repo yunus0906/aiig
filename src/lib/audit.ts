@@ -17,6 +17,7 @@ export type AuditAction =
   | 'provider.update'
   | 'provider.delete'
   | 'provider.test'
+  | 'provider.models'
   | 'provider.set_default'
   | 'style.create'
   | 'style.update'

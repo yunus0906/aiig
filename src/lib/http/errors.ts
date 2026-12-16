@@ -46,6 +46,7 @@ export const ERROR_DEFINITIONS = {
   PROVIDER_LAST_DEFAULT: { status: 409, message: '至少保留一个默认配置' },
   PROVIDER_IN_USE: { status: 409, message: '该配置仍被任务引用，无法删除' },
   PROVIDER_TEST_RATE_LIMITED: { status: 429, message: '测试过于频繁，请稍后再试' },
+  PROVIDER_MODEL_LIST_RATE_LIMITED: { status: 429, message: '获取模型列表过于频繁，请稍后再试' },
   SETTINGS_INVALID: { status: 400, message: '设置项校验失败' },
   STORAGE_UNAVAILABLE: { status: 503, message: '存储服务暂时不可用' },
   INTERNAL_ERROR: { status: 500, message: '服务器开小差了，请稍后再试' },

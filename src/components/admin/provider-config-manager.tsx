@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import type { ApiMode, ProviderType } from '@prisma/client';
 import { Loader2, Pencil, PlugZap, Plus, Star, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 
+import { ModelListDialog } from '@/components/admin/model-list-dialog';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,17 +29,26 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { CUSTOM_HTTP_EXAMPLES } from '@/lib/providers/custom-http/examples';
 import { customHttpConfigSchema } from '@/lib/providers/custom-http/schema';
+import {
+  API_MODE_OPTIONS,
+  providerTypeMeta,
+  type ProviderTypeMeta,
+} from '@/lib/providers/provider-types';
 
 export type ProviderConfigItem = {
   id: string;
   name: string;
   baseUrl: string;
   adapterType: 'openai_images' | 'custom_http' | 'mock';
+  providerType: ProviderType;
+  apiMode: ApiMode;
   defaultModel: string;
   timeoutSeconds: number;
   enabled: boolean;
   isDefault: boolean;
   hasToken: boolean;
+  /** 已保存的 API Key（编辑弹窗按密码框回显，默认隐藏） */
+  token: string;
   extraConfig: unknown;
   lastTestStatus: 'success' | 'failed' | null;
   lastTestAt: string | null;
@@ -78,6 +89,8 @@ type FormState = {
   name: string;
   baseUrl: string;
   adapterType: ProviderConfigItem['adapterType'];
+  providerType: ProviderType;
+  apiMode: ApiMode;
   defaultModel: string;
   token: string;
   timeoutSeconds: number;
@@ -87,11 +100,15 @@ type FormState = {
   hasToken: boolean;
 };
 
+const DEFAULT_PROVIDER = providerTypeMeta('openai');
+
 const EMPTY_FORM: FormState = {
   name: '',
-  baseUrl: 'https://api.openai.com/v1',
+  baseUrl: DEFAULT_PROVIDER.defaultBaseUrl,
   adapterType: 'openai_images',
-  defaultModel: 'gpt-image-1',
+  providerType: 'openai',
+  apiMode: 'images',
+  defaultModel: DEFAULT_PROVIDER.defaultModel,
   token: '',
   timeoutSeconds: 120,
   enabled: true,
@@ -157,9 +174,11 @@ function relativeTime(iso: string | null): string {
 export function ProviderConfigManager({
   initialConfigs,
   adapters,
+  providerTypes,
 }: {
   initialConfigs: ProviderConfigItem[];
   adapters: AdapterOption[];
+  providerTypes: ProviderTypeMeta[];
 }) {
   const router = useRouter();
   const [configs, setConfigs] = useState(initialConfigs);
@@ -176,11 +195,17 @@ export function ProviderConfigManager({
   const [testDraft, setTestDraft] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [exampleIndex, setExampleIndex] = useState(0);
+  const [modelDialogOpen, setModelDialogOpen] = useState(false);
   const capabilityTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeAdapter = useMemo(
     () => adapters.find((item) => item.value === form.adapterType) ?? adapters[0],
     [adapters, form.adapterType],
+  );
+
+  const activeProvider = useMemo(
+    () => providerTypes.find((item) => item.value === form.providerType) ?? DEFAULT_PROVIDER,
+    [providerTypes, form.providerType],
   );
 
   const refresh = useCallback(async () => {
@@ -218,6 +243,7 @@ export function ProviderConfigManager({
     setFormError(null);
     setTestResult(null);
     setShowToken(false);
+    setModelDialogOpen(false);
     setOpen(true);
   }
 
@@ -227,19 +253,41 @@ export function ProviderConfigManager({
       name: item.name,
       baseUrl: item.baseUrl,
       adapterType: item.adapterType,
+      providerType: item.providerType,
+      apiMode: item.apiMode,
       defaultModel: item.defaultModel,
-      token: '',
+      token: item.token,
       timeoutSeconds: item.timeoutSeconds,
       enabled: item.enabled,
       isDefault: item.isDefault,
       extraConfigText: item.extraConfig ? JSON.stringify(item.extraConfig, null, 2) : '',
-      hasToken: item.hasToken,
+      hasToken: Boolean(item.token),
     });
     setFieldErrors({});
     setFormError(null);
     setTestResult(null);
     setShowToken(false);
+    setModelDialogOpen(false);
     setOpen(true);
+  }
+
+  function handleProviderTypeChange(value: string) {
+    const next = providerTypes.find((item) => item.value === value);
+    if (!next) return;
+    setForm((prev) => ({
+      ...prev,
+      providerType: next.value,
+      apiMode: next.supportsResponses ? prev.apiMode : 'images',
+      baseUrl: next.defaultBaseUrl,
+      defaultModel: next.defaultModel,
+    }));
+    setFieldErrors((prev) => ({
+      ...prev,
+      providerType: '',
+      apiMode: '',
+      baseUrl: '',
+      defaultModel: '',
+    }));
   }
 
   function parseExtraConfig(): { ok: true; value: unknown } | { ok: false; message: string } {
@@ -298,6 +346,10 @@ export function ProviderConfigManager({
     return true;
   }
 
+  function effectiveApiMode(): ApiMode {
+    return activeProvider.supportsResponses ? form.apiMode : 'images';
+  }
+
   function buildPayload() {
     const extra = parseExtraConfig();
     if (!extra.ok) {
@@ -311,6 +363,8 @@ export function ProviderConfigManager({
       baseUrl: form.baseUrl,
       ...(form.token.trim() ? { token: form.token.trim() } : {}),
       adapterType: form.adapterType,
+      providerType: form.providerType,
+      apiMode: effectiveApiMode(),
       defaultModel: form.defaultModel,
       timeoutSeconds: form.timeoutSeconds,
       enabled: form.enabled,
@@ -353,6 +407,8 @@ export function ProviderConfigManager({
           draft: {
             baseUrl: payload.baseUrl,
             adapterType: payload.adapterType,
+            providerType: payload.providerType,
+            apiMode: payload.apiMode,
             defaultModel: payload.defaultModel,
             timeoutSeconds: payload.timeoutSeconds,
             token: form.token.trim(),
@@ -403,6 +459,8 @@ export function ProviderConfigManager({
           name: item.name,
           baseUrl: item.baseUrl,
           adapterType: item.adapterType,
+          providerType: item.providerType,
+          apiMode: item.apiMode,
           defaultModel: item.defaultModel,
           timeoutSeconds: item.timeoutSeconds,
           enabled: true,
@@ -429,13 +487,27 @@ export function ProviderConfigManager({
     }
   }
 
+  function providerDisplay(item: ProviderConfigItem): string {
+    const providerLabel =
+      providerTypes.find((entry) => entry.value === item.providerType)?.label ??
+      providerTypeMeta(item.providerType).label;
+    const adapterLabel = adapters.find((entry) => entry.value === item.adapterType)?.label;
+    const suffix =
+      item.adapterType !== 'openai_images' && adapterLabel ? ` · ${adapterLabel}` : '';
+    return `${providerLabel}${suffix}`;
+  }
+
+  function modelDisplay(item: ProviderConfigItem): string {
+    return item.apiMode === 'responses' ? `${item.defaultModel} · Responses API` : item.defaultModel;
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">AI 配置</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Token 仅保存在服务端并加密，页面不会回显。
+            API Key 加密保存在服务端，编辑时默认隐藏显示。
           </p>
         </div>
         <Button onClick={openCreate} className="w-full sm:w-auto">
@@ -460,7 +532,7 @@ export function ProviderConfigManager({
               <TableHeader>
                 <TableRow>
                   <TableHead>名称</TableHead>
-                  <TableHead>适配器 / 模型</TableHead>
+                  <TableHead>服务商 / 模型</TableHead>
                   <TableHead>Host</TableHead>
                   <TableHead>最近测试</TableHead>
                   <TableHead>状态</TableHead>
@@ -477,8 +549,8 @@ export function ProviderConfigManager({
                       </div>
                     </TableCell>
                     <TableCell>
-                      <div className="text-sm">{adapters.find((a) => a.value === item.adapterType)?.label}</div>
-                      <div className="text-xs text-muted-foreground">{item.defaultModel}</div>
+                      <div className="text-sm">{providerDisplay(item)}</div>
+                      <div className="text-xs text-muted-foreground">{modelDisplay(item)}</div>
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">{hostOf(item.baseUrl)}</TableCell>
                     <TableCell>
@@ -539,7 +611,7 @@ export function ProviderConfigManager({
                   <div>
                     <p className="font-medium">{item.name}</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      {adapters.find((a) => a.value === item.adapterType)?.label} · {item.defaultModel}
+                      {providerDisplay(item)} · {modelDisplay(item)}
                     </p>
                   </div>
                   <div className="flex flex-col items-end gap-1">
@@ -587,13 +659,13 @@ export function ProviderConfigManager({
           <DialogHeader>
             <DialogTitle>{form.id ? '编辑配置' : '新增配置'}</DialogTitle>
             <DialogDescription>
-              填写地址与 Token，保存前可先测试连通性。Token 只以密文写入数据库。
+              填写配置名称、服务商、API URL、API Key、接口与模型 ID，保存前可先测试连通性。API Key 加密保存，默认隐藏显示。
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4">
             <div className="space-y-1.5">
-              <Label htmlFor="provider-name">名称</Label>
+              <Label htmlFor="provider-name">配置名称</Label>
               <Input
                 id="provider-name"
                 value={form.name}
@@ -602,6 +674,115 @@ export function ProviderConfigManager({
                 aria-invalid={Boolean(fieldErrors.name)}
               />
               {fieldErrors.name ? <p className="text-xs text-destructive">{fieldErrors.name}</p> : null}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>服务商类型</Label>
+              <Select value={form.providerType} onValueChange={handleProviderTypeChange}>
+                <SelectTrigger aria-invalid={Boolean(fieldErrors.providerType)}>
+                  <SelectValue placeholder="选择服务商" />
+                </SelectTrigger>
+                <SelectContent>
+                  {providerTypes.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {fieldErrors.providerType ? (
+                <p className="text-xs text-destructive">{fieldErrors.providerType}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="provider-base-url">API URL</Label>
+              <Input
+                id="provider-base-url"
+                value={form.baseUrl}
+                onChange={(event) => setForm((prev) => ({ ...prev, baseUrl: event.target.value }))}
+                placeholder={activeProvider.baseUrlPlaceholder}
+                aria-invalid={Boolean(fieldErrors.baseUrl)}
+              />
+              <p className="text-xs text-muted-foreground">{activeProvider.urlHint}</p>
+              {fieldErrors.baseUrl ? <p className="text-xs text-destructive">{fieldErrors.baseUrl}</p> : null}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="provider-token">API Key</Label>
+              <div className="flex gap-2">
+                <Input
+                  id="provider-token"
+                  type={showToken ? 'text' : 'password'}
+                  value={form.token}
+                  onChange={(event) => setForm((prev) => ({ ...prev, token: event.target.value }))}
+                  placeholder={
+                    form.hasToken ? '已配置，留空保持不变' : activeProvider.keyPlaceholder
+                  }
+                  autoComplete="off"
+                  aria-invalid={Boolean(fieldErrors.token)}
+                />
+                <Button type="button" variant="outline" onClick={() => setShowToken((prev) => !prev)}>
+                  {showToken ? '隐藏' : '显示'}
+                </Button>
+              </div>
+              {fieldErrors.token ? <p className="text-xs text-destructive">{fieldErrors.token}</p> : null}
+            </div>
+
+            {activeProvider.supportsResponses ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="provider-api-mode">API 接口</Label>
+                <Select
+                  value={form.apiMode}
+                  onValueChange={(value) =>
+                    setForm((prev) => ({ ...prev, apiMode: value as ApiMode }))
+                  }
+                >
+                  <SelectTrigger id="provider-api-mode" aria-invalid={Boolean(fieldErrors.apiMode)}>
+                    <SelectValue placeholder="选择 API 接口" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {API_MODE_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">{activeProvider.endpointDescription}</p>
+                {fieldErrors.apiMode ? (
+                  <p className="text-xs text-destructive">{fieldErrors.apiMode}</p>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="provider-model">模型 ID</Label>
+                <button
+                  type="button"
+                  onClick={() => setModelDialogOpen(true)}
+                  className="text-xs font-medium text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
+                >
+                  获取模型列表
+                </button>
+              </div>
+              <Input
+                id="provider-model"
+                list="provider-model-suggestions"
+                value={form.defaultModel}
+                onChange={(event) => setForm((prev) => ({ ...prev, defaultModel: event.target.value }))}
+                placeholder={activeProvider.defaultModel}
+                aria-invalid={Boolean(fieldErrors.defaultModel)}
+              />
+              <datalist id="provider-model-suggestions">
+                {(activeAdapter?.modelSuggestions ?? []).map((model) => (
+                  <option key={model} value={model} />
+                ))}
+              </datalist>
+              {fieldErrors.defaultModel ? (
+                <p className="text-xs text-destructive">{fieldErrors.defaultModel}</p>
+              ) : null}
             </div>
 
             <div className="space-y-1.5">
@@ -635,42 +816,7 @@ export function ProviderConfigManager({
               ) : null}
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="provider-base-url">Base URL</Label>
-              <Input
-                id="provider-base-url"
-                value={form.baseUrl}
-                onChange={(event) => setForm((prev) => ({ ...prev, baseUrl: event.target.value }))}
-                placeholder={
-                  form.adapterType === 'openai_images'
-                    ? 'https://api.openai.com/v1'
-                    : 'https://your-gateway.example.com'
-                }
-                aria-invalid={Boolean(fieldErrors.baseUrl)}
-              />
-              {fieldErrors.baseUrl ? <p className="text-xs text-destructive">{fieldErrors.baseUrl}</p> : null}
-            </div>
-
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="provider-model">模型</Label>
-                <Input
-                  id="provider-model"
-                  list="provider-model-suggestions"
-                  value={form.defaultModel}
-                  onChange={(event) => setForm((prev) => ({ ...prev, defaultModel: event.target.value }))}
-                  aria-invalid={Boolean(fieldErrors.defaultModel)}
-                />
-                <datalist id="provider-model-suggestions">
-                  {(activeAdapter?.modelSuggestions ?? []).map((model) => (
-                    <option key={model} value={model} />
-                  ))}
-                </datalist>
-                {fieldErrors.defaultModel ? (
-                  <p className="text-xs text-destructive">{fieldErrors.defaultModel}</p>
-                ) : null}
-              </div>
-
               <div className="space-y-1.5">
                 <Label htmlFor="provider-timeout">超时（秒）</Label>
                 <Input
@@ -688,25 +834,6 @@ export function ProviderConfigManager({
                   <p className="text-xs text-destructive">{fieldErrors.timeoutSeconds}</p>
                 ) : null}
               </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="provider-token">Token</Label>
-              <div className="flex gap-2">
-                <Input
-                  id="provider-token"
-                  type={showToken ? 'text' : 'password'}
-                  value={form.token}
-                  onChange={(event) => setForm((prev) => ({ ...prev, token: event.target.value }))}
-                  placeholder={form.hasToken ? '已配置，留空保持不变' : 'sk-...'}
-                  autoComplete="off"
-                  aria-invalid={Boolean(fieldErrors.token)}
-                />
-                <Button type="button" variant="outline" onClick={() => setShowToken((prev) => !prev)}>
-                  {showToken ? '隐藏' : '显示'}
-                </Button>
-              </div>
-              {fieldErrors.token ? <p className="text-xs text-destructive">{fieldErrors.token}</p> : null}
             </div>
 
             <div className="flex flex-col gap-3 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -825,12 +952,27 @@ export function ProviderConfigManager({
         </DialogContent>
       </Dialog>
 
+      {modelDialogOpen ? (
+        <ModelListDialog
+          onOpenChange={setModelDialogOpen}
+          providerType={form.providerType}
+          baseUrl={form.baseUrl}
+          token={form.token}
+          existingId={form.id}
+          currentModel={form.defaultModel}
+          onSelect={(model) => {
+            setForm((prev) => ({ ...prev, defaultModel: model }));
+            setFieldErrors((prev) => ({ ...prev, defaultModel: '' }));
+          }}
+        />
+      ) : null}
+
       <AlertDialog open={Boolean(deleting)} onOpenChange={(value) => !value && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>删除配置「{deleting?.name}」？</AlertDialogTitle>
             <AlertDialogDescription>
-              保存的 Token 会一并删除，引用该配置的历史任务不受影响，但无法再用它发起新任务。
+              保存的 API Key 会一并删除，引用该配置的历史任务不受影响，但无法再用它发起新任务。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -1,4 +1,4 @@
-import type { AdapterType, Prisma, TestStatus } from '@prisma/client';
+import type { AdapterType, ApiMode, Prisma, ProviderType, TestStatus } from '@prisma/client';
 
 import { decryptToken } from '@/lib/crypto/token';
 import { prisma } from '@/lib/db';
@@ -21,6 +21,8 @@ export const providerConfigSelect = {
   baseUrl: true,
   tokenEncrypted: true,
   adapterType: true,
+  providerType: true,
+  apiMode: true,
   defaultModel: true,
   timeoutSeconds: true,
   enabled: true,
@@ -41,11 +43,15 @@ export type ProviderConfigView = {
   name: string;
   baseUrl: string;
   adapterType: AdapterType;
+  providerType: ProviderType;
+  apiMode: ApiMode;
   defaultModel: string;
   timeoutSeconds: number;
   enabled: boolean;
   isDefault: boolean;
   hasToken: boolean;
+  /** 仅后台管理员接口返回：编辑弹窗按密码框回显（默认隐藏，可切换显示）。 */
+  token: string;
   extraConfig: unknown;
   lastTestStatus: TestStatus | null;
   lastTestAt: string | null;
@@ -53,18 +59,31 @@ export type ProviderConfigView = {
   updatedAt: string;
 };
 
-/** 对外视图：只有 hasToken，不含 Token、密文、末四位。 */
+/**
+ * 后台配置视图：API Key 解密后供管理员编辑弹窗回显（密码框默认隐藏）。
+ * 解密失败时返回空串，让管理员重新填写；密文本身不输出。
+ */
 export function toProviderConfigView(row: ProviderConfigRow): ProviderConfigView {
+  let token = '';
+  try {
+    token = decryptToken(row.tokenEncrypted);
+  } catch (error) {
+    logger.warn({ err: error, configId: row.id }, 'admin view token decrypt failed');
+  }
+
   return {
     id: row.id,
     name: row.name,
     baseUrl: row.baseUrl,
     adapterType: row.adapterType,
+    providerType: row.providerType,
+    apiMode: row.apiMode,
     defaultModel: row.defaultModel,
     timeoutSeconds: row.timeoutSeconds,
     enabled: row.enabled,
     isDefault: row.isDefault,
     hasToken: Boolean(row.tokenEncrypted),
+    token,
     extraConfig: row.extraConfig ?? null,
     lastTestStatus: row.lastTestStatus,
     lastTestAt: row.lastTestAt?.toISOString() ?? null,

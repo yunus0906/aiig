@@ -230,12 +230,18 @@ export async function downloadImage(
   return { buffer, mime: contentType };
 }
 
-/** baseUrl 归一：已包含 /v1 时直接拼接，否则补 /v1。 */
-export function resolveEndpoint(baseUrl: string, path: string): string {
-  const base = baseUrl.replace(/\/+$/, '');
+/**
+ * baseUrl 归一与路径拼接：
+ * - 末尾带 `/` 时直接以此地址拼接接口路径，不再追加版本前缀（与后台提示一致）；
+ * - 已包含 /vN 时直接拼接；
+ * - 否则补 `/{apiVersion}` 前缀。
+ */
+export function resolveEndpoint(baseUrl: string, path: string, apiVersion = 'v1'): string {
+  const base = baseUrl.trim();
   const suffix = path.startsWith('/') ? path : `/${path}`;
+  if (base.endsWith('/')) return `${base.replace(/\/+$/, '')}${suffix}`;
   if (/\/v\d+[a-z0-9]*$/i.test(base)) return `${base}${suffix}`;
-  return `${base}/v1${suffix}`;
+  return `${base}/${apiVersion}${suffix}`;
 }
 
 export const providerHttpLimits = {

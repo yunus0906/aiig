@@ -7,6 +7,7 @@ import {
   capabilityPayloadFor,
   modelSuggestionsFor,
 } from '@/lib/providers/descriptors';
+import { providerTypeOptions } from '@/lib/providers/provider-types';
 import {
   ProviderConfigManager,
   type AdapterOption,
@@ -37,5 +38,11 @@ export default async function AdminConfigPage() {
     };
   });
 
-  return <ProviderConfigManager initialConfigs={configs} adapters={adapters} />;
+  return (
+    <ProviderConfigManager
+      initialConfigs={configs}
+      adapters={adapters}
+      providerTypes={providerTypeOptions()}
+    />
+  );
 }
